@@ -38,13 +38,7 @@ pub async fn exec_script(
         ScriptPrefix::Bash => ("bash", vec!["-c", &script.execute]),
         ScriptPrefix::Path => {
             let mut split = script.execute.split_whitespace().peekable();
-            (
-                split
-                    .next()
-                    .filter(|word| word.chars().all(char::is_alphabetic))
-                    .unwrap_or(""),
-                split.collect(),
-            )
+            (split.next().unwrap_or(""), split.collect())
         }
         ScriptPrefix::Sh => ("sh", vec!["-c", &script.execute]),
     };
