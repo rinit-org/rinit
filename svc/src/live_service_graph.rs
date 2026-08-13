@@ -504,7 +504,7 @@ impl LiveServiceGraph {
                 (false, true) => {
                     let new = LiveService::new(dep_graph.nodes.swap_remove(&name).unwrap());
                     self.live_services.insert(name, new);
-                    index += index;
+                    index += 1;
                 }
                 // This service is only the live state and not in the new dependency graph
                 // mark it for removal
