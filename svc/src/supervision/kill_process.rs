@@ -41,6 +41,7 @@ pub async fn kill_process(
             timeout_kill
         );
         kill(child_pid, Signal::SIGKILL).context("unable to send signal SIGKILL")?;
+        child.wait().await.context("unable to call wait after SIGKILL")?;
     }
 
     // The process might have spawned other processes, if it didn't cleanup it's a
