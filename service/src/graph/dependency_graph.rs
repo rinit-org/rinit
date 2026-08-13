@@ -306,7 +306,12 @@ impl DependencyGraph {
             return;
         }
 
+        let last_index = self.nodes.len() - 1;
         self.nodes[index] = self.nodes.pop().unwrap().1;
+        // The service that was at last_index is now at index; update enabled_services
+        if self.enabled_services.remove(&last_index) {
+            self.enabled_services.insert(index);
+        }
     }
 
     fn is_node_required(
