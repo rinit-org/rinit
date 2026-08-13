@@ -66,6 +66,7 @@ use tracing::warn;
 pub async fn exec_script(
     script: &Script,
     env: &ScriptEnvironment,
+    extra_env: &[(&str, &str)],
 ) -> Result<Child> {
     let (exe, args) = match &script.prefix {
         ScriptPrefix::Bash => ("bash", vec!["-c", &script.execute]),
@@ -120,6 +121,7 @@ pub async fn exec_script(
                 .iter()
                 .flat_map(|path| parse_env_file(path)),
         )
+        .chain(extra_env.iter().map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
     cmd.envs(merged_env);
     let child = cmd.spawn().context("unable to spawn script")?;

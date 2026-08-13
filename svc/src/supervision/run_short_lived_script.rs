@@ -45,7 +45,7 @@ where
 
     let mut time_tried = 0;
     let success = loop {
-        let mut child = exec_script(script, env)
+        let mut child = exec_script(script, env, &[])
             .await
             .context("unable to execute script")?;
         let (tx, rx) = oneshot::channel();

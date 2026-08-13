@@ -10,6 +10,7 @@ use rinit_ipc::{
 };
 use rinit_service::types::Longrun;
 use tokio::{
+    net::UnixDatagram,
     process::Child,
     select,
     sync::oneshot,
@@ -38,21 +39,42 @@ struct RunningScript {
     logger_stop: oneshot::Sender<()>,
 }
 
+/// Receive datagrams on `sock` until one contains a `READY=1` line.
+async fn wait_for_ready(sock: &UnixDatagram) -> Result<()> {
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = sock.recv(&mut buf).await.context("notify socket recv failed")?;
+        let msg = std::str::from_utf8(&buf[..n]).unwrap_or("");
+        if msg.lines().any(|l| l == "READY=1") {
+            return Ok(());
+        }
+    }
+}
+
 /// Try to start the longrun process, retrying up to max_deaths times.
 ///
-/// Returns `Ok(Some(RunningScript))` when the process has been running for at
-/// least `script.timeout` ms (considered stable). Returns `Ok(None)` if max
-/// deaths were exceeded, a stop was requested, or a signal was received.
+/// If `notify_socket` is provided, waits for `READY=1` on the socket instead
+/// of using the timeout-based approach.
 async fn try_start_process(
     longrun: &Longrun,
     stop_rx: &mut oneshot::Receiver<()>,
+    notify_socket: Option<&UnixDatagram>,
+    notify_socket_path: Option<&str>,
 ) -> Result<Option<RunningScript>> {
     let script = &longrun.run;
     let script_timeout = Duration::from_millis(script.timeout as u64);
     let mut time_tried = 0u8;
 
     loop {
-        let mut child = exec_script(script, &longrun.environment)
+        let notify_env_storage;
+        let extra_env: &[(&str, &str)] = match notify_socket_path {
+            Some(path) => {
+                notify_env_storage = [("NOTIFY_SOCKET", path)];
+                &notify_env_storage
+            }
+            None => &[],
+        };
+        let mut child = exec_script(script, &longrun.environment, extra_env)
             .await
             .context("unable to execute script")?;
         let (logger_stop, logger_rx) = oneshot::channel();
@@ -62,12 +84,12 @@ async fn try_start_process(
             logger_rx,
         ));
 
-        let running = select! {
-            timeout_res = timeout(script_timeout, child.wait()) => {
-                if let Ok(exit_status) = timeout_res {
-                    // Process exited before the stability timeout — count as a death
+        let running = if let Some(sock) = notify_socket {
+            // sd_notify path: wait for READY=1 within timeout
+            select! {
+                exit_status = child.wait() => {
                     let status = exit_status.context("unable to call wait on child")?;
-                    warn!("process exited with {status}");
+                    warn!("process exited with {status} before sending READY=1");
                     logger_stop.send(()).ok();
                     logger.await??;
                     time_tried += 1;
@@ -75,31 +97,75 @@ async fn try_start_process(
                         return Ok(None);
                     }
                     if let Some(finish) = &longrun.finish {
-                        let _ = run_short_lived_script(
-                            finish,
-                            &longrun.environment,
-                            signal_wait_fun(),
-                        )
-                        .await;
+                        let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
                     }
-                    None // retry
-                } else {
-                    // Still running past timeout — process is stable
-                    Some(RunningScript { child, logger, logger_stop })
+                    None
+                }
+                ready = timeout(script_timeout, wait_for_ready(sock)) => {
+                    match ready {
+                        Ok(Ok(())) => Some(RunningScript { child, logger, logger_stop }),
+                        Ok(Err(e)) => return Err(e).context("notify socket error"),
+                        Err(_) => {
+                            // Timeout: no READY=1 received — kill and retry
+                            kill_process(child, script.down_signal, script.timeout_kill).await?;
+                            logger_stop.send(()).ok();
+                            logger.await??;
+                            time_tried += 1;
+                            if time_tried == longrun.run.max_deaths {
+                                return Ok(None);
+                            }
+                            None
+                        }
+                    }
+                }
+                _ = &mut *stop_rx => {
+                    kill_process(child, script.down_signal, script.timeout_kill).await?;
+                    logger_stop.send(()).ok();
+                    logger.await??;
+                    return Ok(None);
+                }
+                signal = signal_wait() => {
+                    info!("received signal {}", signal.as_str());
+                    kill_process(child, script.down_signal, script.timeout_kill).await?;
+                    logger_stop.send(()).ok();
+                    logger.await??;
+                    return Ok(None);
                 }
             }
-            _ = &mut *stop_rx => {
-                kill_process(child, script.down_signal, script.timeout_kill).await?;
-                logger_stop.send(()).ok();
-                logger.await??;
-                return Ok(None);
-            }
-            signal = signal_wait() => {
-                info!("received signal {}", signal.as_str());
-                kill_process(child, script.down_signal, script.timeout_kill).await?;
-                logger_stop.send(()).ok();
-                logger.await??;
-                return Ok(None);
+        } else {
+            // Timeout-based readiness: if the process lives past `timeout` ms it's up
+            select! {
+                timeout_res = timeout(script_timeout, child.wait()) => {
+                    if let Ok(exit_status) = timeout_res {
+                        let status = exit_status.context("unable to call wait on child")?;
+                        warn!("process exited with {status}");
+                        logger_stop.send(()).ok();
+                        logger.await??;
+                        time_tried += 1;
+                        if time_tried == longrun.run.max_deaths {
+                            return Ok(None);
+                        }
+                        if let Some(finish) = &longrun.finish {
+                            let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
+                        }
+                        None
+                    } else {
+                        Some(RunningScript { child, logger, logger_stop })
+                    }
+                }
+                _ = &mut *stop_rx => {
+                    kill_process(child, script.down_signal, script.timeout_kill).await?;
+                    logger_stop.send(()).ok();
+                    logger.await??;
+                    return Ok(None);
+                }
+                signal = signal_wait() => {
+                    info!("received signal {}", signal.as_str());
+                    kill_process(child, script.down_signal, script.timeout_kill).await?;
+                    logger_stop.send(()).ok();
+                    logger.await??;
+                    return Ok(None);
+                }
             }
         };
 
@@ -110,14 +176,47 @@ async fn try_start_process(
     }
 }
 
+/// Return the directory used for notify sockets.
+fn notify_socket_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(rinit_ipc::get_host_address())
+        .parent()
+        .map(|p| p.join("notify"))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/rinit-notify"))
+}
+
 pub async fn supervise_long_lived_process(
     longrun: Longrun,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<()> {
+    // Set up sd_notify socket if requested
+    let (notify_socket, notify_socket_path): (Option<UnixDatagram>, Option<String>) =
+        if longrun.run.notify.is_some() {
+            let notify_dir = notify_socket_dir();
+            let _ = std::fs::create_dir_all(&notify_dir);
+            let path = notify_dir
+                .join(format!("{}.notify.sock", longrun.name))
+                .to_string_lossy()
+                .into_owned();
+            // Remove stale socket if any
+            let _ = std::fs::remove_file(&path);
+            let sock = UnixDatagram::bind(&path)
+                .with_context(|| format!("failed to bind notify socket at {path}"))?;
+            (Some(sock), Some(path))
+        } else {
+            (None, None)
+        };
+
     let mut conn = AsyncConnection::new_host_address().await?;
 
     loop {
-        let running = match try_start_process(&longrun, &mut stop_rx).await? {
+        let running = match try_start_process(
+            &longrun,
+            &mut stop_rx,
+            notify_socket.as_ref(),
+            notify_socket_path.as_deref(),
+        )
+        .await?
+        {
             Some(r) => r,
             None => break,
         };
@@ -129,12 +228,11 @@ pub async fn supervise_long_lived_process(
 
         let RunningScript { mut child, logger, logger_stop } = running;
 
-        // Wait for: process exit naturally, per-service stop, or system signal
         let should_stop = select! {
             exit_status = child.wait() => {
                 let status = exit_status.context("unable to wait on child process")?;
                 warn!("process exited with {status}");
-                false // restart it
+                false
             }
             _ = &mut stop_rx => {
                 kill_process(child, longrun.run.down_signal, longrun.run.timeout_kill).await?;
@@ -162,6 +260,11 @@ pub async fn supervise_long_lived_process(
         if let Some(finish) = &longrun.finish {
             let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
         }
+    }
+
+    // Cleanup notify socket
+    if let Some(path) = notify_socket_path {
+        let _ = std::fs::remove_file(&path);
     }
 
     Ok(())
@@ -200,7 +303,7 @@ mod test {
         let longrun = make_longrun("sleep 0.01", 1);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
         assert!(
-            try_start_process(&longrun, &mut stop_rx)
+            try_start_process(&longrun, &mut stop_rx, None, None)
                 .await
                 .unwrap()
                 .is_some()
@@ -213,7 +316,7 @@ mod test {
         let longrun = make_longrun("sleep 0", 50);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
         assert!(
-            try_start_process(&longrun, &mut stop_rx)
+            try_start_process(&longrun, &mut stop_rx, None, None)
                 .await
                 .unwrap()
                 .is_none()
