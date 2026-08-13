@@ -80,6 +80,10 @@ where
             ScriptResult::Exited(exit_status) => {
                 // We want the process to exit successfully to consider it "up"
                 if exit_status.success() {
+                    if !tx.is_closed() {
+                        tx.send(()).unwrap();
+                    }
+                    logger.await??;
                     break true;
                 }
             }
@@ -87,6 +91,10 @@ where
             ScriptResult::SignalReceived => {
                 // Kill the process before exiting
                 kill_process(child, script.down_signal, script.timeout_kill).await?;
+                if !tx.is_closed() {
+                    tx.send(()).unwrap();
+                }
+                logger.await??;
                 break false;
             }
             // The script didn't exit within timeout

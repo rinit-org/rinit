@@ -171,7 +171,7 @@ impl EnableCommand {
                     if self.stop_at_errors {
                         bail!(err);
                     } else {
-                        eprintln!("err");
+                        eprintln!("{err}");
                         success = false;
                     }
                 }
