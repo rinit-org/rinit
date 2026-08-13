@@ -227,9 +227,9 @@ impl RequestHandler {
                 Reply::ServicesStates(states.into_iter().collect::<Result<Vec<_>, _>>()?)
             }
             _ => {
-                return Ok(Err(RequestError::SystemError {
+                return Err(RequestError::SystemError {
                     err: "request not available during shutdown".to_string(),
-                }));
+                });
             }
         })
     }

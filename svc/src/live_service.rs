@@ -15,10 +15,13 @@ use rinit_service::{
 };
 use tokio::{
     process::Child,
-    sync::broadcast::{
-        self,
-        Receiver,
-        Sender,
+    sync::{
+        broadcast::{
+            self,
+            Receiver,
+            Sender,
+        },
+        oneshot,
     },
     time::timeout,
 };
@@ -33,6 +36,7 @@ pub struct LiveService {
     _rx: Receiver<IdleServiceState>,
     pub state: RefCell<ServiceState>,
     pub child: RefCell<Option<Child>>,
+    pub stop_tx: RefCell<Option<oneshot::Sender<()>>>,
     pub remove: bool,
     pub new: Option<Box<LiveService>>,
 }
@@ -44,6 +48,7 @@ impl LiveService {
             node,
             state: RefCell::new(ServiceState::Idle(IdleServiceState::Down)),
             child: RefCell::new(None),
+            stop_tx: RefCell::new(None),
             remove: false,
             new: None,
             tx,

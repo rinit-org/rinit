@@ -2,19 +2,12 @@ use std::{
     self,
     collections::HashMap,
     io,
-    time::Duration,
 };
 
 use async_recursion::async_recursion;
 use async_scoped_local::TokioScope;
 use indexmap::IndexMap;
-use nix::{
-    sys::signal::{
-        kill,
-        Signal,
-    },
-    unistd::Pid,
-};
+use tokio::sync::oneshot;
 use rinit_ipc::request_error::{
     DependencyFailedToStartSnafu,
     DependencyGraphNotFoundSnafu,
@@ -44,14 +37,9 @@ use snafu::{
     ResultExt,
     Snafu,
 };
-use tokio::{
-    process::Child,
-    task,
-    time::timeout,
-};
+use tokio::task;
 use tokio_stream::StreamExt;
 use tracing::{
-    debug,
     error,
     trace,
     warn,
@@ -78,10 +66,6 @@ pub enum SystemError {
     JsonDeserializeError { source: serde_json::Error },
     #[snafu(display("error when joining tasks: {source}"))]
     JoinError { source: tokio::task::JoinError },
-    #[snafu(display("error when sending a signal: {source}"))]
-    SendSignalError { source: nix::Error },
-    #[snafu(display("error when waiting on a child: {source}"))]
-    WaitError { source: io::Error },
 }
 
 // Snafu doesn't work with enums of enums
@@ -247,18 +231,17 @@ impl LiveServiceGraph {
         self.wait_on_deps_starting(live_service).await?;
         trace!("dependencies of {} started", live_service.node.name());
         match &live_service.node.service {
-            Service::Longrun(_longrun) => {
-                trace!("starting rsupervision for {}", live_service.node.name());
-                let res = task::spawn_local(async {
-                    // let res = supervise_long_lived_process(longrun).await;
-                    // if let Err(err) = res {
-                    //     error!("{err}");
-                    // }
+            Service::Longrun(longrun) => {
+                trace!("starting supervision for {}", live_service.node.name());
+                let longrun = longrun.clone();
+                let (stop_tx, stop_rx) = oneshot::channel();
+                live_service.stop_tx.replace(Some(stop_tx));
+                task::spawn_local(async move {
+                    if let Err(err) = supervise_long_lived_process(longrun, stop_rx).await {
+                        error!("{err}");
+                    }
                 });
-                if let Err(err) = res.await {
-                    error!("{err}");
-                }
-                trace!("rsupervision for {} started", live_service.node.name());
+                trace!("supervision for {} started", live_service.node.name());
             }
             Service::Oneshot(oneshot) => {
                 let _ = supervise_short_lived_process(oneshot, "start").await;
@@ -314,28 +297,9 @@ impl LiveServiceGraph {
                     error!("error in stop supervisor for {}: {err}", live_service.node.name());
                 }
             }
-            Service::Longrun(longrun) => {
-                if let Some(mut child) = live_service.child.take() {
-                    debug!("sending SIGTERM to {} supervisor", live_service.node.name());
-                    if let Some(id) = child.id() {
-                        kill(Pid::from_raw(id as i32), Signal::SIGTERM)
-                            .with_context(|_| SendSignalSnafu)?;
-                    }
-                    let timeout_res = timeout(
-                        Duration::from_millis(
-                            (longrun.run.get_maximum_time()
-                                + longrun
-                                    .finish
-                                    .as_ref()
-                                    .map_or(0, |finish| finish.get_maximum_time()))
-                            .into(),
-                        ),
-                        child.wait(),
-                    )
-                    .await;
-                    if let Ok(exit_status) = timeout_res {
-                        exit_status.with_context(|_| WaitSnafu)?;
-                    }
+            Service::Longrun(_) => {
+                if let Some(stop_tx) = live_service.stop_tx.borrow_mut().take() {
+                    stop_tx.send(()).ok();
                 }
             }
             Service::Bundle(_) => {}
