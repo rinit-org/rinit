@@ -269,7 +269,11 @@ impl LiveServiceGraph {
             Service::Oneshot(oneshot) => {
                 let _ = supervise_short_lived_process(oneshot, "start").await;
             }
-            Service::Bundle(_) | Service::Virtual(_) => (),
+            Service::Bundle(_) | Service::Virtual(_) => {
+                // No process to supervise; mark as Up immediately
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
+                live_service.tx.send(IdleServiceState::Up).ok();
+            }
         };
 
         Ok(())
