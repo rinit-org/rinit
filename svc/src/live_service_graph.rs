@@ -375,9 +375,8 @@ impl LiveServiceGraph {
                             for dependent in dependents {
                                 // Wait until the dependent is down
                                 // TODO: Log
-                                while let Ok(IdleServiceState::Up) =
-                                    dependent.tx.subscribe().recv().await
-                                {
+                                if dependent.wait_idle_state().await != IdleServiceState::Down {
+                                    // Service did not go down; log and continue
                                 }
                             }
                             self.stop_service_impl(live_service).await.unwrap();
