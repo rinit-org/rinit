@@ -246,8 +246,21 @@ impl LiveServiceGraph {
             Service::Oneshot(oneshot) => {
                 let _ = supervise_short_lived_process(oneshot, "start").await;
             }
-            Service::Bundle(_) | Service::Virtual(_) => {
-                // No process to supervise; mark as Up immediately
+            Service::Bundle(_) => {
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
+                live_service.tx.send(IdleServiceState::Up).ok();
+            }
+            Service::Virtual(virtual_service) => {
+                // Start the first provider that is present in the graph
+                let provider_name = virtual_service
+                    .providers
+                    .iter()
+                    .find(|p| self.live_services.contains_key(p.as_str()))
+                    .cloned();
+                if let Some(provider_name) = provider_name {
+                    let provider_live = &self.live_services[&provider_name];
+                    self.start_service(provider_live).await?;
+                }
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
                 live_service.tx.send(IdleServiceState::Up).ok();
             }
@@ -284,6 +297,7 @@ impl LiveServiceGraph {
         self.stop_service_impl(live_service).await
     }
 
+    #[async_recursion(?Send)]
     async fn stop_service_impl(
         &self,
         live_service: &LiveService,
@@ -303,7 +317,23 @@ impl LiveServiceGraph {
                 }
             }
             Service::Bundle(_) => {}
-            Service::Virtual(_) => {}
+            Service::Virtual(virtual_service) => {
+                // Stop the first running provider
+                for provider_name in &virtual_service.providers {
+                    if let Some(provider_live) =
+                        self.live_services.get(provider_name.as_str())
+                    {
+                        if *provider_live.state.borrow()
+                            == ServiceState::Idle(IdleServiceState::Up)
+                        {
+                            self.stop_service_impl(provider_live).await?;
+                            break;
+                        }
+                    }
+                }
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
+                live_service.tx.send(IdleServiceState::Down).ok();
+            }
         }
 
         Ok(())

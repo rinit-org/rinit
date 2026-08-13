@@ -47,7 +47,9 @@ impl Service {
             Service::Bundle(bundle) => bundle.options.runlevel,
             Service::Longrun(longrun) => longrun.options.runlevel,
             Service::Oneshot(oneshot) => oneshot.options.runlevel,
-            Service::Virtual(_) => unimplemented!(),
+            // Virtual services are always in the Default runlevel; their
+            // concrete providers carry their own runlevel.
+            Service::Virtual(_) => RunLevel::Default,
         }
     }
 }
