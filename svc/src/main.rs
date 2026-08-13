@@ -143,7 +143,7 @@ async fn main() -> Result<()> {
     .append()
     .write_mode(WriteMode::Async)
     .try_build_with_handle()
-    .unwrap();
+    .context("failed to initialize file log writer")?;
 
     let subscriber_builder = FmtSubscriber::builder()
         .with_writer(move || file_writer.clone())
@@ -278,8 +278,9 @@ async fn main() -> Result<()> {
             }
             info!("Service shutdown completed.");
             while let Some(handle) = handles.borrow_mut().pop() {
-                let res: Result<(), JoinError> = handle.await;
-                res.unwrap();
+                if let Err(err) = handle.await {
+                    error!("connection handler task failed: {err}");
+                }
             }
             debug!("awaited on all futures");
 

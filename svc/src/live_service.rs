@@ -53,22 +53,21 @@ impl LiveService {
 
     pub fn get_timeout(&self) -> Duration {
         Duration::from_millis(match *self.state.borrow() {
-            ServiceState::Idle(_) => unreachable!(),
+            ServiceState::Idle(_) => 0,
             ServiceState::Transitioning(state) => {
                 match state {
                     TransitioningServiceState::Starting => {
                         match &self.node.service {
-                            Service::Bundle(_) => unreachable!(),
+                            Service::Bundle(_) | Service::Virtual(_) => 0,
                             Service::Longrun(longrun) => {
                                 longrun.run.timeout * longrun.run.max_deaths as u32
                             }
                             Service::Oneshot(oneshot) => oneshot.start.get_maximum_time(),
-                            Service::Virtual(_) => todo!(),
                         }
                     }
                     TransitioningServiceState::Stopping => {
                         match &self.node.service {
-                            Service::Bundle(_) => unreachable!(),
+                            Service::Bundle(_) | Service::Virtual(_) => 0,
                             Service::Longrun(longrun) => {
                                 longrun.run.timeout_kill
                                     + if let Some(finish) = &longrun.finish {
@@ -84,7 +83,6 @@ impl LiveService {
                                     0
                                 }
                             }
-                            Service::Virtual(_) => todo!(),
                         }
                     }
                 }

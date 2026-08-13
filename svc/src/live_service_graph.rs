@@ -229,7 +229,11 @@ impl LiveServiceGraph {
             .dependencies()
             .iter()
             .map(async move |dep| -> Result<()> {
-                let dep_service = self.live_services.get(dep).unwrap();
+                let dep_service = self.live_services.get(dep).with_context(|| {
+                    ServiceNotFoundSnafu {
+                        service: dep.to_string(),
+                    }
+                })?;
                 if dep_service.wait_idle_state().await == IdleServiceState::Down {
                     // Awaiting here is safe, as starting services always mean spawning rsupervisor
                     self.start_service(dep_service).await
@@ -317,10 +321,16 @@ impl LiveServiceGraph {
         match &live_service.node.service {
             Service::Oneshot(_) => {
                 // TODO: Only launch the supervisor if the stop script exists
+                let service_json =
+                    serde_json::to_string(&live_service.node.service).map_err(|e| {
+                        SystemError::SpawnError {
+                            source: io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
+                        }
+                    })?;
                 let mut child = spawn_supervisor(vec![
                     "--oneshot=stop",
                     &format!("--logdir={}", self.config.logdir.to_string_lossy()),
-                    &serde_json::to_string(&live_service.node.service).unwrap(),
+                    &service_json,
                 ])?;
                 // Put the timeout as a fail safe to avoid blocking the svc in case of errors
                 let timeout_res = timeout(
@@ -337,8 +347,10 @@ impl LiveServiceGraph {
             Service::Longrun(longrun) => {
                 if let Some(mut child) = live_service.child.take() {
                     debug!("sending SIGTERM to {} supervisor", live_service.node.name());
-                    kill(Pid::from_raw(child.id().unwrap() as i32), Signal::SIGTERM)
-                        .with_context(|_| SendSignalSnafu)?;
+                    if let Some(id) = child.id() {
+                        kill(Pid::from_raw(id as i32), Signal::SIGTERM)
+                            .with_context(|_| SendSignalSnafu)?;
+                    }
                     let timeout_res = timeout(
                         Duration::from_millis(
                             (longrun.run.get_maximum_time()
@@ -383,18 +395,13 @@ impl LiveServiceGraph {
                                     // Service did not go down; log and continue
                                 }
                             }
-                            self.stop_service_impl(live_service).await.unwrap();
+                            if let Err(err) = self.stop_service_impl(live_service).await {
+                                error!("failed to stop service {service}: {err}");
+                            }
 
-                            // Self::stop_service only spawn the supervisor, we don't know if the
-                            // service has stopped yet. Get the state of each one
-                            if *live_service.state.borrow()
-                                == ServiceState::Idle(IdleServiceState::Up)
-                            {
-                                if let Ok(IdleServiceState::Up) =
-                                    live_service.tx.subscribe().recv().await
-                                {
-                                    warn!("service {service} didn't exit successfully");
-                                }
+                            // Wait for the service to reach an idle (down) state
+                            if live_service.wait_idle_state().await != IdleServiceState::Down {
+                                warn!("service {service} did not stop cleanly");
                             }
                         }
                     });
@@ -403,7 +410,9 @@ impl LiveServiceGraph {
         }
         .await;
         for future in futures {
-            future.unwrap();
+            if let Err(err) = future {
+                error!("task panicked while stopping service: {err}");
+            }
         }
     }
 
@@ -551,7 +560,7 @@ impl LiveServiceGraph {
     ) -> Result<()> {
         let live_service = self.get_service(name)?;
         live_service.update_state(ServiceState::Idle(state));
-        live_service.tx.send(state).unwrap();
+        live_service.tx.send(state).ok();
         Ok(())
     }
 

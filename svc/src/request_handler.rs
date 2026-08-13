@@ -140,14 +140,16 @@ impl RequestHandler {
             }
             Request::StartService { service, runlevel } => {
                 graph.check_runlevel(&service, runlevel)?;
-                graph.start_service(graph.get_service(&service)?).await?;
+                let live_service = graph.get_service(&service)?;
+                graph.start_service(live_service).await?;
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
                 Reply::Success(state.await == IdleServiceState::Up)
             }
             Request::StopService { service, runlevel } => {
                 graph.check_runlevel(&service, runlevel)?;
-                graph.stop_service(graph.get_service(&service)?).await?;
+                let live_service = graph.get_service(&service)?;
+                graph.stop_service(live_service).await?;
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
                 Reply::Success(state.await == IdleServiceState::Down)
