@@ -11,6 +11,7 @@ enum Command {
     Status(StatusCommand),
     Start(StartCommand),
     Stop(StopCommand),
+    Restart(RestartCommand),
     Reload(ReloadCommand),
 }
 
@@ -23,6 +24,7 @@ use command::{
     DisableCommand,
     EnableCommand,
     ReloadCommand,
+    RestartCommand,
     StartCommand,
     StatusCommand,
     StopCommand,
@@ -47,6 +49,7 @@ async fn main() {
         Command::Status(cmd) => cmd.run(config).await,
         Command::Start(cmd) => cmd.run(config).await,
         Command::Stop(cmd) => cmd.run(config).await,
+        Command::Restart(cmd) => cmd.run(config).await,
         Command::Reload(cmd) => cmd.run(config).await,
     };
 

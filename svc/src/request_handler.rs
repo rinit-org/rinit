@@ -154,6 +154,21 @@ impl RequestHandler {
                 drop(graph);
                 Reply::Success(state.await == IdleServiceState::Down)
             }
+            Request::RestartService { service, runlevel } => {
+                graph.check_runlevel(&service, runlevel)?;
+                let live_service = graph.get_service(&service)?;
+                graph.stop_service(live_service).await?;
+                // Wait for the service to be fully down before restarting
+                let down = graph.get_service(&service)?.wait_idle_state();
+                drop(graph);
+                down.await;
+                let graph = self.graph.read().await;
+                let live_service = graph.get_service(&service)?;
+                graph.start_service(live_service).await?;
+                let state = graph.get_service(&service)?.wait_idle_state();
+                drop(graph);
+                Reply::Success(state.await == IdleServiceState::Up)
+            }
             Request::StartAllServices(runlevel) => {
                 graph.start_all_services(runlevel).await;
                 Reply::Empty
@@ -211,8 +226,11 @@ impl RequestHandler {
                     .await;
                 Reply::ServicesStates(states.into_iter().collect::<Result<Vec<_>, _>>()?)
             }
-            // TODO: Error
-            _ => todo!(),
+            _ => {
+                return Ok(Err(RequestError::SystemError {
+                    err: "request not available during shutdown".to_string(),
+                }));
+            }
         })
     }
 }

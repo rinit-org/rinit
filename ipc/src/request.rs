@@ -14,6 +14,7 @@ pub enum Request {
     ServiceStatus(String),
     StartService { service: String, runlevel: RunLevel },
     StopService { service: String, runlevel: RunLevel },
+    RestartService { service: String, runlevel: RunLevel },
     StartAllServices(RunLevel),
     StopAllServices(RunLevel),
     ReloadGraph,
