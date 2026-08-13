@@ -32,8 +32,16 @@ use lexopt::prelude::{
 };
 use live_service_graph::LiveServiceGraph;
 use nix::{
-    sys::signal::Signal,
+    sys::{
+        signal::Signal,
+        wait::{
+            waitpid,
+            WaitPidFlag,
+            WaitStatus,
+        },
+    },
     unistd::{
+        getpid,
         setpgid,
         Pid,
     },
@@ -104,6 +112,19 @@ fn parse_args() -> Result<Args, lexopt::Error> {
     Ok(Args { config, verbosity })
 }
 
+/// Reap all zombie children, called from the SIGCHLD handler.
+///
+/// Uses WNOHANG so it never blocks. Only relevant when running as PID 1 since
+/// the kernel reparents all orphaned processes to PID 1.
+fn reap_zombies() {
+    loop {
+        match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) | Err(_) => break,
+            Ok(_) => continue,
+        }
+    }
+}
+
 pub async fn signal_wait() -> Signal {
     let mut sigint =
         signal(SignalKind::interrupt()).expect("failed to register SIGINT handler");
@@ -170,6 +191,20 @@ async fn main() -> Result<()> {
     );
     local
         .run_until(async move {
+            // Spawn SIGCHLD reaper only when running as PID 1.
+            // The kernel reparents all orphaned processes to PID 1, which must
+            // reap them to prevent zombie accumulation.
+            if getpid() == Pid::from_raw(1) {
+                spawn_local(async move {
+                    let mut sigchld = signal(SignalKind::child())
+                        .expect("failed to register SIGCHLD handler");
+                    loop {
+                        sigchld.recv().await;
+                        reap_zombies();
+                    }
+                });
+            }
+
             info!("Starting rinit.");
             let handler = Rc::new(RequestHandler::new(live_graph));
             let handles = Rc::new(RefCell::new(Vec::new()));
