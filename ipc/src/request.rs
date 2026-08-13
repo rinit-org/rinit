@@ -18,11 +18,8 @@ pub enum Request {
     StartAllServices(RunLevel),
     StopAllServices(RunLevel),
     ReloadGraph,
+    Reboot,
+    Poweroff,
+    SoftReboot,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
-pub enum Reply {
-    ServicesStates(Vec<(String, ServiceState)>),
-    Result(Option<String>),
-    Empty,
-}

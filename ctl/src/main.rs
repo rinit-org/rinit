@@ -13,6 +13,9 @@ enum Command {
     Stop(StopCommand),
     Restart(RestartCommand),
     Reload(ReloadCommand),
+    Reboot(RebootCommand),
+    Poweroff(PoweroffCommand),
+    SoftReboot(SoftRebootCommand),
 }
 
 #[derive(Parser)]
@@ -23,8 +26,11 @@ struct Opts {
 use command::{
     DisableCommand,
     EnableCommand,
+    PoweroffCommand,
+    RebootCommand,
     ReloadCommand,
     RestartCommand,
+    SoftRebootCommand,
     StartCommand,
     StatusCommand,
     StopCommand,
@@ -51,6 +57,9 @@ async fn main() {
         Command::Stop(cmd) => cmd.run(config).await,
         Command::Restart(cmd) => cmd.run(config).await,
         Command::Reload(cmd) => cmd.run(config).await,
+        Command::Reboot(cmd) => cmd.run(config).await,
+        Command::Poweroff(cmd) => cmd.run(config).await,
+        Command::SoftReboot(cmd) => cmd.run(config).await,
     };
 
     if let Err(e) = result {

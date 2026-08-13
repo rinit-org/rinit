@@ -15,7 +15,10 @@ use rinit_service::service_state::{
 };
 use tokio::{
     net::UnixStream,
-    sync::RwLock,
+    sync::{
+        oneshot,
+        RwLock,
+    },
     task,
 };
 use tracing::info;
@@ -30,14 +33,26 @@ use crate::{
 
 type ConnectionError = ConnectionErrorGeneric<Result<Reply, RequestError>>;
 
+#[derive(Debug, Clone, Copy)]
+pub enum ShutdownKind {
+    Reboot,
+    Poweroff,
+    SoftReboot,
+}
+
 pub struct RequestHandler {
     graph: RwLock<LiveServiceGraph>,
+    shutdown_tx: std::sync::Mutex<Option<oneshot::Sender<ShutdownKind>>>,
 }
 
 impl RequestHandler {
-    pub fn new(graph: LiveServiceGraph) -> Self {
+    pub fn new(
+        graph: LiveServiceGraph,
+        shutdown_tx: oneshot::Sender<ShutdownKind>,
+    ) -> Self {
         Self {
             graph: RwLock::new(graph),
+            shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
         }
     }
 
@@ -183,7 +198,30 @@ impl RequestHandler {
                 graph.reload_dependency_graph().await?;
                 Reply::Empty
             }
+            Request::Reboot => {
+                self.trigger_shutdown(ShutdownKind::Reboot);
+                Reply::Empty
+            }
+            Request::Poweroff => {
+                self.trigger_shutdown(ShutdownKind::Poweroff);
+                Reply::Empty
+            }
+            Request::SoftReboot => {
+                self.trigger_shutdown(ShutdownKind::SoftReboot);
+                Reply::Empty
+            }
         })
+    }
+
+    fn trigger_shutdown(
+        &self,
+        kind: ShutdownKind,
+    ) {
+        if let Ok(mut guard) = self.shutdown_tx.lock() {
+            if let Some(tx) = guard.take() {
+                tx.send(kind).ok();
+            }
+        }
     }
 
     pub async fn handle_request_shutdown<'a>(

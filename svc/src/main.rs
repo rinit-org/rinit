@@ -34,6 +34,10 @@ use lexopt::prelude::{
 use live_service_graph::LiveServiceGraph;
 use nix::{
     sys::{
+        reboot::{
+            reboot,
+            RebootMode,
+        },
         signal::Signal,
         wait::{
             waitpid,
@@ -47,7 +51,10 @@ use nix::{
         Pid,
     },
 };
-use request_handler::RequestHandler;
+use request_handler::{
+    RequestHandler,
+    ShutdownKind,
+};
 use rinit_ipc::Request;
 use rinit_service::{
     dirs::Dirs,
@@ -182,6 +189,7 @@ async fn main() -> Result<()> {
 
     let local = task::LocalSet::new();
     let live_graph = LiveServiceGraph::new(config)?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<ShutdownKind>();
 
     // Setup socket listener
     fs::create_dir_all(Path::new(rinit_ipc::get_host_address()).parent().unwrap())
@@ -213,7 +221,7 @@ async fn main() -> Result<()> {
             }
 
             info!("Starting rinit.");
-            let handler = Rc::new(RequestHandler::new(live_graph));
+            let handler = Rc::new(RequestHandler::new(live_graph, shutdown_tx));
             let handles = Rc::new(RefCell::new(Vec::new()));
 
             let handler_clone = handler.clone();
@@ -259,8 +267,16 @@ async fn main() -> Result<()> {
 
             info!("Startup completed.");
 
-            let signal = signal_wait().await;
-            debug!("received signal {signal}");
+            let shutdown_kind: Option<ShutdownKind> = select! {
+                signal = signal_wait() => {
+                    debug!("received signal {signal}");
+                    None
+                }
+                kind = shutdown_rx => {
+                    debug!("shutdown requested via IPC");
+                    kind.ok()
+                }
+            };
 
             // Stop listening for requests by cancelling the future
             drop(request_handler_future);
@@ -318,6 +334,34 @@ async fn main() -> Result<()> {
             debug!("awaited on all futures");
 
             drop(request_handler_future);
+
+            match shutdown_kind {
+                Some(ShutdownKind::Reboot) => {
+                    info!("Rebooting system.");
+                    if let Err(e) = reboot(RebootMode::RB_AUTOBOOT) {
+                        error!("reboot failed: {e}");
+                    }
+                }
+                Some(ShutdownKind::Poweroff) => {
+                    info!("Powering off system.");
+                    if let Err(e) = reboot(RebootMode::RB_POWER_OFF) {
+                        error!("poweroff failed: {e}");
+                    }
+                }
+                Some(ShutdownKind::SoftReboot) => {
+                    info!("Performing soft reboot.");
+                    let exe = std::ffi::CString::new("/proc/self/exe").unwrap();
+                    let args: Vec<std::ffi::CString> = std::env::args()
+                        .filter_map(|a| std::ffi::CString::new(a).ok())
+                        .collect();
+                    if let Err(e) = nix::unistd::execve(&exe, &args, &[] as &[std::ffi::CString]) {
+                        error!("soft reboot (execve) failed: {e}");
+                    }
+                }
+                None => {
+                    // Normal signal-triggered exit; just clean up and exit
+                }
+            }
         })
         .await;
 
