@@ -4,6 +4,7 @@ pub mod live_service;
 pub mod live_service_graph;
 pub mod request_handler;
 pub mod supervision;
+pub mod system_init;
 
 use std::{
     cell::RefCell,
@@ -169,6 +170,12 @@ async fn main() -> Result<()> {
     // Get ready to trace
     tracing::subscriber::set_global_default(subscriber_builder.finish())
         .expect("setting default subscriber failed");
+
+    // When running as PID 1, mount essential filesystems and set hostname
+    if getpid() == Pid::from_raw(1) {
+        system_init::mount_essential_filesystems();
+        system_init::apply_hostname();
+    }
 
     // Create its own process group
     setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
