@@ -16,8 +16,31 @@ use rinit_ipc::{
     Request,
     RequestError,
 };
+use rinit_service::service_state::{
+    IdleServiceState,
+    ServiceState,
+    TransitioningServiceState,
+};
 
 use crate::Dirs;
+
+/// ANSI color codes — only emitted when stdout is a terminal.
+fn colored_state(state: &ServiceState) -> String {
+    let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
+    if !is_tty {
+        return state.to_string();
+    }
+    match state {
+        ServiceState::Idle(IdleServiceState::Up) => format!("\x1b[32m{state}\x1b[0m"),
+        ServiceState::Idle(IdleServiceState::Down) => format!("\x1b[31m{state}\x1b[0m"),
+        ServiceState::Transitioning(TransitioningServiceState::Starting) => {
+            format!("\x1b[33m{state}\x1b[0m")
+        }
+        ServiceState::Transitioning(TransitioningServiceState::Stopping) => {
+            format!("\x1b[33m{state}\x1b[0m")
+        }
+    }
+}
 
 #[derive(Parser)]
 pub struct StatusCommand {
@@ -85,13 +108,30 @@ impl StatusCommand {
             .collect()
             .await
         };
-        states
+        let sorted: Vec<_> = states
             .iter()
             .sorted_by(|a, b| Ord::cmp(&a.0, &b.0))
-            .for_each(|state| {
-                // TODO: Add better formatting
-                println!("{}: {}", state.0, state.1);
-            });
+            .collect();
+
+        // Compute the longest name for column alignment
+        let name_width = sorted
+            .iter()
+            .map(|(name, _)| name.len())
+            .max()
+            .unwrap_or(0)
+            .max(4); // at least as wide as "NAME"
+
+        println!("{:<name_width$}  {}", "NAME", "STATUS", name_width = name_width);
+        println!("{}", "-".repeat(name_width + 2 + 8));
+
+        for (name, state) in &sorted {
+            println!(
+                "{:<name_width$}  {}",
+                name,
+                colored_state(state),
+                name_width = name_width,
+            );
+        }
 
         Ok(())
     }
