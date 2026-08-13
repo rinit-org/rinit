@@ -1,11 +1,7 @@
 use std::{
     self,
-    collections::{
-        HashMap,
-        TryReserveError,
-    },
+    collections::HashMap,
     io,
-    process::Stdio,
     time::Duration,
 };
 
@@ -49,10 +45,7 @@ use snafu::{
     Snafu,
 };
 use tokio::{
-    process::{
-        Child,
-        Command,
-    },
+    process::Child,
     task,
     time::timeout,
 };
@@ -66,7 +59,10 @@ use tracing::{
 
 use crate::{
     live_service::LiveService,
-    supervision::supervise_short_lived_process,
+    supervision::{
+        supervise_long_lived_process,
+        supervise_short_lived_process,
+    },
 };
 
 pub struct LiveServiceGraph {
@@ -82,14 +78,8 @@ pub enum SystemError {
     JsonDeserializeError { source: serde_json::Error },
     #[snafu(display("error when joining tasks: {source}"))]
     JoinError { source: tokio::task::JoinError },
-    #[snafu(display("rsupervision is not in PATH"))]
-    RSupervisionNotInPath,
     #[snafu(display("error when sending a signal: {source}"))]
     SendSignalError { source: nix::Error },
-    #[snafu(display("error when spawning the supervisor: {source}"))]
-    SpawnError { source: io::Error },
-    #[snafu(display("error when allocating into the memory: {source}"))]
-    TryReserveError { source: TryReserveError },
     #[snafu(display("error when waiting on a child: {source}"))]
     WaitError { source: io::Error },
 }
@@ -319,29 +309,9 @@ impl LiveServiceGraph {
             TransitioningServiceState::Stopping,
         ));
         match &live_service.node.service {
-            Service::Oneshot(_) => {
-                // TODO: Only launch the supervisor if the stop script exists
-                let service_json =
-                    serde_json::to_string(&live_service.node.service).map_err(|e| {
-                        SystemError::SpawnError {
-                            source: io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
-                        }
-                    })?;
-                let mut child = spawn_supervisor(vec![
-                    "--oneshot=stop",
-                    &format!("--logdir={}", self.config.logdir.to_string_lossy()),
-                    &service_json,
-                ])?;
-                // Put the timeout as a fail safe to avoid blocking the svc in case of errors
-                let timeout_res = timeout(
-                    // Put an arbitrary large value here, we know that the supervisor will return
-                    // almost immediately
-                    Duration::from_millis(500),
-                    child.wait(),
-                )
-                .await;
-                if let Ok(exit_status) = timeout_res {
-                    exit_status.with_context(|_| WaitSnafu)?;
+            Service::Oneshot(oneshot) => {
+                if let Err(err) = supervise_short_lived_process(oneshot, "stop").await {
+                    error!("error in stop supervisor for {}: {err}", live_service.node.name());
                 }
             }
             Service::Longrun(longrun) => {
@@ -605,19 +575,3 @@ impl LiveServiceGraph {
     }
 }
 
-fn spawn_supervisor(args: Vec<&str>) -> Result<Child> {
-    let mut cmd = Command::new("rsupervision");
-    cmd.args(args).stdin(Stdio::null());
-    Ok(loop {
-        let res = cmd.spawn();
-        match res {
-            Ok(child) => break child,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-            // rsupervision is not in PATH, notify the user
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                RSupervisionNotInPathSnafu {}.fail()?
-            }
-            Err(_) => res.map(|_| ()).context(SpawnSnafu {})?,
-        }
-    })
-}
