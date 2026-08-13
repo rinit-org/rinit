@@ -52,7 +52,6 @@ use tokio::{
         signal,
         SignalKind,
     },
-    sync::Mutex,
     task::{
         self,
         spawn_local,
@@ -66,9 +65,6 @@ use tracing::{
     metadata::LevelFilter,
 };
 use tracing_subscriber::FmtSubscriber;
-
-#[macro_use]
-extern crate lazy_static;
 
 struct Args {
     config: Option<PathBuf>,
@@ -108,16 +104,11 @@ fn parse_args() -> Result<Args, lexopt::Error> {
     Ok(Args { config, verbosity })
 }
 
-lazy_static! {
-    static ref SIGINT: Mutex<tokio::signal::unix::Signal> =
-        Mutex::new(signal(SignalKind::interrupt()).unwrap());
-    static ref SIGTERM: Mutex<tokio::signal::unix::Signal> =
-        Mutex::new(signal(SignalKind::terminate()).unwrap());
-}
-
 pub async fn signal_wait() -> Signal {
-    let mut sigint = SIGINT.lock().await;
-    let mut sigterm = SIGTERM.lock().await;
+    let mut sigint =
+        signal(SignalKind::interrupt()).expect("failed to register SIGINT handler");
+    let mut sigterm =
+        signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
     select! {
         _ = sigint.recv() => Signal::SIGINT,
         _ = sigterm.recv() => Signal::SIGTERM,
