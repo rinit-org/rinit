@@ -1,14 +1,8 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-};
-
 use anyhow::{
     ensure,
     Result,
 };
 use clap::Parser;
-use futures::stream::StreamExt;
 use rinit_ipc::{
     AsyncConnection,
     Reply,
@@ -30,49 +24,37 @@ impl StopCommand {
         self,
         _config: Dirs,
     ) -> Result<()> {
-        // TODO: Print duplicated service
         ensure!(
             !(1..self.services.len()).any(|i| self.services[i..].contains(&self.services[i - 1])),
             "duplicated service found"
         );
 
-        let conn = Rc::new(RefCell::new(AsyncConnection::new_host_address().await?));
-        let success = futures::stream::iter(
-            self.services
-                .into_iter()
-                .map(|service| (service, conn.clone())),
-        )
-        .map(async move |(service, conn)| -> Result<()> {
+        let mut conn = AsyncConnection::new_host_address().await?;
+        let mut error = false;
+        for service in self.services {
             let request = Request::StopService {
                 service: service.clone(),
                 runlevel: self.runlevel,
             };
-            let res = conn.borrow_mut().send_request(request).await?;
-
-            match res {
-                Ok(reply) => {
-                    match reply {
-                        Reply::Success(success) => {
-                            if success {
-                                println!("Service {service} stopped successfully.");
-                            } else {
-                                println!("Service {service} failed to stop.");
-                            }
-                        }
-                        _ => unreachable!(),
+            match conn.send_request(request).await?? {
+                Reply::Success(success) => {
+                    if success {
+                        println!("Service {service} stopped successfully.");
+                    } else {
+                        eprintln!("Service {service} failed to stop.");
+                        error = true;
                     }
                 }
-                Err(err) => {
-                    eprintln!("{err}");
+                _ => {
+                    eprintln!("Unexpected reply for service {service}.");
+                    error = true;
                 }
             }
-            Ok(())
-        })
-        .any(async move |res| res.await.is_err())
-        .await;
+        }
 
-        ensure!(success, "");
-
+        if error {
+            std::process::exit(1);
+        }
         Ok(())
     }
 }

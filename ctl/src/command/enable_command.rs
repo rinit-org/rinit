@@ -202,7 +202,10 @@ impl EnableCommand {
             }
         }
 
-        ensure!(success, "Could not complete the operation successfully");
+        if !success {
+            eprintln!("Could not complete the operation successfully");
+            std::process::exit(1);
+        }
 
         Ok(())
     }

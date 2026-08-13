@@ -40,7 +40,9 @@ impl StartCommand {
             }
         }
 
-        ensure!(!error, "");
+        if error {
+            std::process::exit(1);
+        }
         Ok(())
     }
 }
