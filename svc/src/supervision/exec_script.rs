@@ -4,6 +4,39 @@ use std::{
     process::Stdio,
 };
 
+/// Parse a simple `KEY=VALUE` environment file.
+///
+/// Lines starting with `#` are comments. Surrounding quotes on values are
+/// stripped. Non-conforming lines are silently ignored.
+fn parse_env_file(path: &str) -> Vec<(String, String)> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("failed to read environment file {path}: {e}");
+            return Vec::new();
+        }
+    };
+    let mut vars = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim().to_string();
+            let value = value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            if !key.is_empty() {
+                vars.push((key, value));
+            }
+        }
+    }
+    vars
+}
+
 use anyhow::{
     Context,
     Result,
@@ -81,7 +114,12 @@ pub async fn exec_script(
     };
 
     let merged_env: HashMap<String, String> = env::vars()
-        .chain(env.contents.clone().into_iter())
+        .chain(env.contents.iter().cloned())
+        .chain(
+            env.environment_files
+                .iter()
+                .flat_map(|path| parse_env_file(path)),
+        )
         .collect();
     cmd.envs(merged_env);
     let child = cmd.spawn().context("unable to spawn script")?;
