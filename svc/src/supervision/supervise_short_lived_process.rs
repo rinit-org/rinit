@@ -26,10 +26,11 @@ pub async fn supervise_short_lived_process(
     let request = Request::ServiceIsUp(
         oneshot.name.to_string(),
         if start {
-            run_short_lived_script(&oneshot.start, &oneshot.environment, signal_wait_fun()).await?
+            run_short_lived_script(&oneshot.name, &oneshot.start, &oneshot.environment, signal_wait_fun())
+                .await?
         } else {
             if let Some(stop_script) = &oneshot.stop {
-                run_short_lived_script(stop_script, &oneshot.environment, signal_wait_fun())
+                run_short_lived_script(&oneshot.name, stop_script, &oneshot.environment, signal_wait_fun())
                     .await?;
             }
             false

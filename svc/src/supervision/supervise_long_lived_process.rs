@@ -87,6 +87,7 @@ async fn try_start_process(
             .context("unable to execute script")?;
         let (logger_stop, logger_rx) = oneshot::channel();
         let logger = tokio::task::spawn(log_output(
+            longrun.name.clone(),
             child.stdout.take().unwrap(),
             child.stderr.take().unwrap(),
             logger_rx,
@@ -105,7 +106,7 @@ async fn try_start_process(
                         return Ok(None);
                     }
                     if let Some(finish) = &longrun.finish {
-                        let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
+                        let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
                     }
                     None
                 }
@@ -154,7 +155,7 @@ async fn try_start_process(
                             return Ok(None);
                         }
                         if let Some(finish) = &longrun.finish {
-                            let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
+                            let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
                         }
                         None
                     } else {
@@ -278,7 +279,7 @@ pub async fn supervise_long_lived_process(
         }
 
         if let Some(finish) = &longrun.finish {
-            let _ = run_short_lived_script(finish, &longrun.environment, signal_wait_fun()).await;
+            let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
         }
     }
 

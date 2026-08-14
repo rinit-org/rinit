@@ -1,5 +1,6 @@
 mod disable_command;
 mod enable_command;
+mod log_command;
 mod poweroff_command;
 mod reboot_command;
 mod reload_command;
@@ -11,6 +12,7 @@ mod stop_command;
 
 pub use disable_command::DisableCommand;
 pub use enable_command::EnableCommand;
+pub use log_command::LogCommand;
 pub use poweroff_command::PoweroffCommand;
 pub use reboot_command::RebootCommand;
 pub use reload_command::ReloadCommand;

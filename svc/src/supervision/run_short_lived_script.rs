@@ -34,6 +34,7 @@ enum ScriptResult {
 }
 
 pub async fn run_short_lived_script<F>(
+    service: &str,
     script: &Script,
     env: &ScriptEnvironment,
     mut wait: F,
@@ -50,6 +51,7 @@ where
             .context("unable to execute script")?;
         let (tx, rx) = oneshot::channel();
         let logger = task::spawn(log_output(
+            service.to_string(),
             child.stdout.take().unwrap(),
             child.stderr.take().unwrap(),
             rx,
@@ -149,7 +151,7 @@ mod tests {
     async fn test_run_script_success() {
         let script = Script::new(ScriptPrefix::Bash, "exit 0".to_string());
         assert!(
-            run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(100))
+            run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(100))
                 .await
                 .unwrap()
         );
@@ -159,7 +161,7 @@ mod tests {
     async fn test_run_script_failure() {
         let script = Script::new(ScriptPrefix::Bash, "exit 1".to_string());
         assert!(
-            !run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(100))
+            !run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(100))
                 .await
                 .unwrap()
         );
@@ -170,7 +172,7 @@ mod tests {
         let mut script = Script::new(ScriptPrefix::Bash, "sleep 15".to_string());
         script.timeout = 10;
         assert!(
-            !run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(100))
+            !run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(100))
                 .await
                 .unwrap()
         );
@@ -187,7 +189,7 @@ mod tests {
         script.down_signal = 10;
         script.max_deaths = 1;
         assert!(
-            !run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(100))
+            !run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(100))
                 .await
                 .unwrap()
         );
@@ -198,7 +200,7 @@ mod tests {
         let filename = "test_run_script_side_effects";
         let script = Script::new(ScriptPrefix::Bash, format!("touch {filename}"));
         assert!(
-            run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(100))
+            run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(100))
                 .await
                 .unwrap()
         );
@@ -214,7 +216,7 @@ mod tests {
         let mut env = ScriptEnvironment::new();
         env.add("filename", filename.to_string());
         assert!(
-            run_short_lived_script(&script, &env, wait!(100))
+            run_short_lived_script("test", &script, &env, wait!(100))
                 .await
                 .unwrap()
         );
@@ -233,7 +235,7 @@ mod tests {
         script.timeout = 100000;
         // Wait 50 milliseconds to give time for the file to be created
         assert!(
-            !run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(1))
+            !run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(1))
                 .await
                 .unwrap()
         );
@@ -249,7 +251,7 @@ mod tests {
         script.timeout = 100000;
         // Wait 50 milliseconds to give time for the file to be created
         assert!(
-            !run_short_lived_script(&script, &ScriptEnvironment::default(), wait!(1))
+            !run_short_lived_script("test", &script, &ScriptEnvironment::default(), wait!(1))
                 .await
                 .unwrap()
         );

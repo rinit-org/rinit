@@ -29,13 +29,14 @@ impl From<StdioType> for &'static str {
 }
 
 pub fn log_buf(
+    service: &str,
     previous_line: &mut String,
     buf: &[u8],
     stdio: &'static str,
 ) -> Result<()> {
     if buf.is_empty() {
         if !previous_line.is_empty() {
-            info!("[{stdio}] {previous_line}");
+            info!("[{service}] [{stdio}] {previous_line}");
             previous_line.clear();
         }
         return Ok(());
@@ -46,7 +47,7 @@ pub fn log_buf(
     // and there is a newline in buf
     if let Some(index) = buf.find('\n').filter(|_| !previous_line.is_empty()) {
         // print the resulting line
-        info!("[{stdio}] {previous_line}{}", &buf[..index]);
+        info!("[{service}] [{stdio}] {previous_line}{}", &buf[..index]);
         previous_line.clear();
         last_newline = index + 1;
     }
@@ -58,7 +59,7 @@ pub fn log_buf(
         // so we need to port it back for buf, by adding last_new_line to it
         let index = last_newline + index;
         // print every line
-        info!("[{stdio}] {}", &buf[last_newline..index]);
+        info!("[{service}] [{stdio}] {}", &buf[last_newline..index]);
         last_newline = index + 1;
     }
 
@@ -72,10 +73,12 @@ pub fn log_buf(
 }
 
 pub async fn log_output(
+    service: String,
     mut stdout: ChildStdout,
     mut stderr: ChildStderr,
     mut rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
+    let service = service.as_str();
     let mut stdout_line = String::new();
     let mut stderr_line = String::new();
     let mut stdout_open = true;
@@ -98,7 +101,7 @@ pub async fn log_output(
                         stdout_open = false;
                     }
                     Ok(n) => {
-                        if let Err(err) = log_buf(&mut stdout_line, &stdout_buf[..n], "stdout") {
+                        if let Err(err) = log_buf(service, &mut stdout_line, &stdout_buf[..n], "stdout") {
                             warn!("{err}");
                         }
                     }
@@ -119,7 +122,7 @@ pub async fn log_output(
                         stderr_open = false;
                     }
                     Ok(n) => {
-                        if let Err(err) = log_buf(&mut stderr_line, &stderr_buf[..n], "stderr") {
+                        if let Err(err) = log_buf(service, &mut stderr_line, &stderr_buf[..n], "stderr") {
                             warn!("{err}");
                         }
                     }
@@ -137,11 +140,11 @@ pub async fn log_output(
         }
     }
 
-    if let Err(err) = log_buf(&mut stdout_line, &[], "stdout") {
+    if let Err(err) = log_buf(service, &mut stdout_line, &[], "stdout") {
         warn!("{err}");
     }
 
-    if let Err(err) = log_buf(&mut stderr_line, &[], "stderr") {
+    if let Err(err) = log_buf(service, &mut stderr_line, &[], "stderr") {
         warn!("{err}");
     }
 

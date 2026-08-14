@@ -7,6 +7,7 @@ enum Command {
     Enable(EnableCommand),
     Disable(DisableCommand),
     Status(StatusCommand),
+    Log(LogCommand),
     Start(StartCommand),
     Stop(StopCommand),
     Restart(RestartCommand),
@@ -24,6 +25,7 @@ struct Opts {
 use command::{
     DisableCommand,
     EnableCommand,
+    LogCommand,
     PoweroffCommand,
     RebootCommand,
     ReloadCommand,
@@ -51,6 +53,7 @@ async fn main() {
         Command::Enable(cmd) => cmd.run(config).await,
         Command::Disable(cmd) => cmd.run(config).await,
         Command::Status(cmd) => cmd.run(config).await,
+        Command::Log(cmd) => cmd.run(config).await,
         Command::Start(cmd) => cmd.run(config).await,
         Command::Stop(cmd) => cmd.run(config).await,
         Command::Restart(cmd) => cmd.run(config).await,
