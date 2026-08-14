@@ -343,6 +343,21 @@ impl LiveServiceGraph {
         &self,
         runlevel: RunLevel,
     ) {
+        // Mark every service that will be stopped as Transitioning up front. Otherwise a
+        // dependent whose own stop task hasn't been scheduled yet still reads as a resting
+        // Idle(Up), so a concurrently-running dependency's wait_idle_state() check on it
+        // returns that stale snapshot immediately instead of actually waiting, letting the
+        // dependency stop before its dependent does.
+        for live_service in self.live_services.values() {
+            if live_service.node.service.runlevel() == runlevel
+                && *live_service.state.borrow() == ServiceState::Idle(IdleServiceState::Up)
+            {
+                live_service.state.replace(ServiceState::Transitioning(
+                    TransitioningServiceState::Stopping,
+                ));
+            }
+        }
+
         // This is unsafe because the futures may outlive the current scope
         // We wait on them afterwards and we know that self will outlive them
         // so it's safe to use it
