@@ -1,5 +1,3 @@
-#![feature(async_closure)]
-
 pub mod live_service;
 pub mod live_service_graph;
 pub mod request_handler;

@@ -71,9 +71,8 @@ impl SectionBuilder for ScriptBuilder {
         _array_values: &mut HashMap<&'static str, Vec<String>>,
         code_values: &mut HashMap<&'static str, String>,
     ) {
-        let args: (&mut HashMap<&str, String>,) = (values,);
-        self.script = Some(FnMut::call_mut(
-            &mut move |values: &mut HashMap<&'static str, String>| -> Result<Script, ScriptBuilderError> {
+        self.script = Some(
+            (move |values: &mut HashMap<&'static str, String>| -> Result<Script, ScriptBuilderError> {
                 let prefix = values
                     .remove("prefix")
                     .with_context(|| NoPrefixFoundSnafu)?
@@ -122,9 +121,8 @@ impl SectionBuilder for ScriptBuilder {
                     group,
                     notify,
                 })
-            },
-            args,
-        ));
+            })(values),
+        );
     }
 
     fn section_name(&self) -> &'static str {

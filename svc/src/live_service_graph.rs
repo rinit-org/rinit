@@ -202,7 +202,7 @@ impl LiveServiceGraph {
             .service
             .dependencies()
             .iter()
-            .map(async move |dep| -> Result<()> {
+            .map(move |dep| async move {
                 let dep_service = self.live_services.get(dep).with_context(|| {
                     ServiceNotFoundSnafu {
                         service: dep.to_string(),
@@ -413,7 +413,7 @@ impl LiveServiceGraph {
         let dependents_running = tokio_stream::iter(dependents
             .iter())
             // Run this sequentially since we can't stop until each has been stopped
-            .then(async move |dependent| -> (&LiveService, IdleServiceState) {
+            .then(move |dependent| async move {
                 (dependent, dependent.wait_idle_state().await)
             })
             .filter_map(|(dependent, state)|

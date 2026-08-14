@@ -105,12 +105,15 @@ impl ArrayParser {
 
     pub fn get_values(mut self) -> Result<Vec<String>, ArrayParserError> {
         self.values.sort_unstable();
-        let (_, dups) = self.values.partition_dedup();
+        let dups: Vec<String> = self
+            .values
+            .windows(2)
+            .filter(|w| w[0] == w[1])
+            .map(|w| w[1].clone())
+            .collect();
         ensure!(
             dups.is_empty(),
-            DuplicatedValuesFoundSnafu {
-                values: dups.to_vec()
-            }
+            DuplicatedValuesFoundSnafu { values: dups }
         );
         ensure!(!self.values.is_empty(), EmptyArraySnafu {});
         Ok(self.values)

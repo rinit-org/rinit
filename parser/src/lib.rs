@@ -1,6 +1,3 @@
-#![feature(slice_partition_dedup)]
-#![feature(fn_traits)]
-
 mod array_parser;
 mod code_parser;
 mod is_empty_line;

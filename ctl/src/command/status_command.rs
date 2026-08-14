@@ -81,7 +81,7 @@ impl StatusCommand {
                     .into_iter()
                     .map(|service| (service, conn.clone())),
             )
-            .filter_map(async move |(service, conn)| {
+            .filter_map(move |(service, conn)| async move {
                 let request = Request::ServiceStatus(service);
                 match conn.borrow_mut().send_request(request).await {
                     Ok(res) => {

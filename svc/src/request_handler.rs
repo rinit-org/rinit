@@ -133,7 +133,7 @@ impl RequestHandler {
                     .map(Result::Ok)
                     .collect();
                 let states = stream::iter(services)
-                    .then(async move |res| {
+                    .then(move |res| async move {
                         match res {
                             Ok(live_service) => {
                                 Ok((
@@ -249,7 +249,7 @@ impl RequestHandler {
                     .map(Result::Ok)
                     .collect();
                 let states = stream::iter(services)
-                    .then(async move |res| {
+                    .then(move |res| async move {
                         match res {
                             Ok(live_service) => {
                                 Ok((

@@ -1,5 +1,3 @@
-#![feature(option_get_or_insert_default)]
-
 pub mod dirs;
 pub mod graph;
 pub mod service_state;
