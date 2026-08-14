@@ -116,9 +116,20 @@ impl RequestHandler {
                     IdleServiceState::Down
                 };
                 graph.update_service_state(&name, new_state)?;
-                // To update the service, we need the get a write lock
-                // Only get it if needed
-                if new_state == IdleServiceState::Down {
+                // update_service only has work to do (and so only needs a write
+                // lock) when a graph reload left this service marked for
+                // removal or replacement; that's the rare case, not every
+                // Down transition. Requesting a write lock unconditionally
+                // here would deadlock: StartAllServices/StopAllServices hold
+                // a read lock on this same RwLock for their entire duration,
+                // which includes waiting on exactly these ServiceIsUp(Down)
+                // callbacks to come back over IPC.
+                let needs_update = new_state == IdleServiceState::Down
+                    && {
+                        let live_service = graph.get_service(&name)?;
+                        live_service.remove || live_service.new.is_some()
+                    };
+                if needs_update {
                     drop(graph);
                     let mut graph = self.graph.write().await;
                     graph.update_service(&name)?;

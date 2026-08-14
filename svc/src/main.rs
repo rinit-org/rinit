@@ -279,8 +279,13 @@ async fn main() -> Result<()> {
                 }
             };
 
-            // Stop listening for requests by cancelling the future
-            drop(request_handler_future);
+            // Stop listening for requests by cancelling the future. Dropping the
+            // JoinHandle does NOT abort the task (it just detaches it), so the
+            // first accept loop would otherwise keep running forever, racing the
+            // second one below over the same listener and letting connections
+            // be handled via handle_request (non-shutdown path) instead of
+            // handle_request_shutdown.
+            request_handler_future.abort();
 
             let handler_clone = handler.clone();
             let handles_clone = handles.clone();
