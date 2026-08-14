@@ -327,7 +327,11 @@ async fn main() -> Result<()> {
                 error!("{err}");
             }
             info!("Service shutdown completed.");
-            while let Some(handle) = handles.borrow_mut().pop() {
+            loop {
+                let handle = handles.borrow_mut().pop();
+                let Some(handle) = handle else {
+                    break;
+                };
                 if let Err(err) = handle.await {
                     error!("connection handler task failed: {err}");
                 }
