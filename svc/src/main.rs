@@ -174,7 +174,7 @@ async fn main() -> Result<()> {
 
     // Get ready to trace
     tracing::subscriber::set_global_default(subscriber_builder.finish())
-        .expect("setting default subscriber failed");
+        .context("failed to set the default tracing subscriber")?;
 
     // When running as PID 1, mount essential filesystems and set hostname
     if getpid() == Pid::from_raw(1) {
@@ -190,9 +190,12 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<ShutdownKind>();
 
     // Setup socket listener
-    fs::create_dir_all(Path::new(rinit_ipc::get_host_address()).parent().unwrap())
-        .await
-        .unwrap();
+    let socket_path = Path::new(rinit_ipc::get_host_address());
+    if let Some(socket_dir) = socket_path.parent() {
+        fs::create_dir_all(socket_dir)
+            .await
+            .with_context(|| format!("failed to create directory {socket_dir:?} for the rinit socket"))?;
+    }
 
     let listener = Rc::new(
         UnixListener::bind(rinit_ipc::get_host_address()).with_context(|| {
@@ -363,9 +366,9 @@ async fn main() -> Result<()> {
         })
         .await;
 
-    fs::remove_file(rinit_ipc::get_host_address())
-        .await
-        .unwrap();
+    if let Err(err) = fs::remove_file(rinit_ipc::get_host_address()).await {
+        error!("failed to remove socket file: {err}");
+    }
 
     Ok(())
 }
