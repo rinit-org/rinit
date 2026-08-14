@@ -19,6 +19,7 @@ use crate::{
     parse_section::parse_section,
     section::{
         BundleOptionsBuilder,
+        ListenSocketsBuilder,
         ScriptBuilder,
         ScriptEnvironmentBuilder,
         SectionBuilder,
@@ -137,6 +138,7 @@ pub struct LongrunBuilder {
     finish_builder: ScriptBuilder,
     options_builder: ServiceOptionsBuilder,
     env_builder: ScriptEnvironmentBuilder,
+    sockets_builder: ListenSocketsBuilder,
 }
 
 #[derive(Snafu, Debug)]
@@ -153,6 +155,7 @@ impl LongrunBuilder {
             finish_builder: ScriptBuilder::new_for_section("finish"),
             options_builder: ServiceOptionsBuilder::new(),
             env_builder: ScriptEnvironmentBuilder::new(),
+            sockets_builder: ListenSocketsBuilder::new(),
         }
     }
 }
@@ -229,6 +232,7 @@ impl ServiceBuilder for LongrunBuilder {
                 .env_builder
                 .environment
                 .unwrap_or_else(|| Ok(ScriptEnvironment::new()))?,
+            sockets: self.sockets_builder.sockets.unwrap_or_default(),
         }))
     }
 
@@ -241,6 +245,8 @@ impl ServiceBuilder for LongrunBuilder {
         "options",
         self.options_builder,
         "env",
-        self.env_builder
+        self.env_builder,
+        "sockets",
+        self.sockets_builder
     );
 }

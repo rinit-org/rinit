@@ -1,5 +1,6 @@
 mod bundle;
 mod bundle_options;
+mod listen_socket;
 mod longrun;
 mod oneshot;
 mod provider;
@@ -13,6 +14,7 @@ mod virtual_service;
 pub use self::{
     bundle::*,
     bundle_options::*,
+    listen_socket::*,
     longrun::*,
     oneshot::*,
     provider::*,

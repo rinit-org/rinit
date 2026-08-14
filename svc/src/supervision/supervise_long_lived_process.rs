@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    os::unix::io::RawFd,
+    time::Duration,
+};
 
 use anyhow::{
     Context,
@@ -25,12 +28,15 @@ use tracing::{
 use crate::supervision::{
     exec_script,
     kill_process,
+    listen_socket_names,
     log_output,
+    open_listen_sockets,
     run_short_lived_script,
     signal_wait::{
         signal_wait,
         signal_wait_fun,
     },
+    OpenSocket,
 };
 
 struct RunningScript {
@@ -60,6 +66,8 @@ async fn try_start_process(
     stop_rx: &mut oneshot::Receiver<()>,
     notify_socket: Option<&UnixDatagram>,
     notify_socket_path: Option<&str>,
+    listen_fds: &[RawFd],
+    listen_names: &[String],
 ) -> Result<Option<RunningScript>> {
     let script = &longrun.run;
     let script_timeout = Duration::from_millis(script.timeout as u64);
@@ -74,7 +82,7 @@ async fn try_start_process(
             }
             None => &[],
         };
-        let mut child = exec_script(script, &longrun.environment, extra_env)
+        let mut child = exec_script(script, &longrun.environment, extra_env, listen_fds, listen_names)
             .await
             .context("unable to execute script")?;
         let (logger_stop, logger_rx) = oneshot::channel();
@@ -188,6 +196,16 @@ pub async fn supervise_long_lived_process(
     longrun: Longrun,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<()> {
+    // Open (and, for stream sockets, start listening on) every socket
+    // declared for this service, once, before the first start attempt. Kept
+    // alive for the lifetime of this supervision session (i.e. across
+    // restarts) so connections/datagrams that arrive while the process is
+    // (re)starting are queued by the kernel instead of refused.
+    let open_sockets: Vec<OpenSocket> = open_listen_sockets(&longrun.sockets)
+        .context("unable to open listen sockets")?;
+    let listen_fds: Vec<RawFd> = open_sockets.iter().map(OpenSocket::as_raw_fd).collect();
+    let listen_names = listen_socket_names(&longrun.sockets);
+
     // Set up sd_notify socket if requested
     let (notify_socket, notify_socket_path): (Option<UnixDatagram>, Option<String>) =
         if longrun.run.notify.is_some() {
@@ -214,6 +232,8 @@ pub async fn supervise_long_lived_process(
             &mut stop_rx,
             notify_socket.as_ref(),
             notify_socket_path.as_deref(),
+            &listen_fds,
+            &listen_names,
         )
         .await?
         {
@@ -294,6 +314,7 @@ mod test {
             finish: None,
             options: ServiceOptions::new(),
             environment: ScriptEnvironment::new(),
+            sockets: Vec::new(),
         }
     }
 
@@ -303,7 +324,7 @@ mod test {
         let longrun = make_longrun("sleep 0.01", 1);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
         assert!(
-            try_start_process(&longrun, &mut stop_rx, None, None)
+            try_start_process(&longrun, &mut stop_rx, None, None, &[], &[])
                 .await
                 .unwrap()
                 .is_some()
@@ -316,7 +337,7 @@ mod test {
         let longrun = make_longrun("sleep 0", 50);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
         assert!(
-            try_start_process(&longrun, &mut stop_rx, None, None)
+            try_start_process(&longrun, &mut stop_rx, None, None, &[], &[])
                 .await
                 .unwrap()
                 .is_none()

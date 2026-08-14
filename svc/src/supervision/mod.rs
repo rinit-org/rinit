@@ -2,6 +2,12 @@ mod exec_script;
 pub use exec_script::exec_script;
 mod kill_process;
 pub use kill_process::kill_process;
+mod listen_sockets;
+pub use listen_sockets::{
+    listen_socket_names,
+    open_listen_sockets,
+    OpenSocket,
+};
 mod log_stdio;
 pub use log_stdio::log_output;
 mod pidfd_send_signal;

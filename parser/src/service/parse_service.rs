@@ -210,6 +210,7 @@ mod test {
                 finish: None,
                 options: ServiceOptions::new(),
                 environment: ScriptEnvironment::new(),
+                sockets: Vec::new(),
             }),
             parse_service(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
