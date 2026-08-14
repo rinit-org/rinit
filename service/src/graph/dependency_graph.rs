@@ -100,17 +100,16 @@ impl DependencyGraph {
 
         self.check_dependencies(starting_index)?;
 
-        // Update enabled services set and populate dependents
+        // Populate dependents for every newly added node's dependencies, not just the
+        // ones named directly in services_to_enable. A service pulled in only
+        // transitively (e.g. a dependency of a dependency) otherwise never gets a
+        // dependents back-edge, so nothing can wait on it during shutdown.
+        self.populate_dependents(&(index..self.nodes.len()).collect::<Vec<_>>());
+
+        // Update enabled services set
         services_to_enable.iter().for_each(|service| {
             let index = self.nodes.get_index_of(service).unwrap();
             self.enabled_services.insert(index);
-            let dependencies = self.nodes[index].service.dependencies().to_owned();
-            for dep in dependencies {
-                self.nodes
-                    .get_mut(&dep)
-                    .unwrap()
-                    .add_dependent(service.to_string());
-            }
         });
 
         self.check_cycles(
