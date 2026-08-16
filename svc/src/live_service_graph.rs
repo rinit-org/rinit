@@ -162,7 +162,7 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Result<()> {
-        let mut state = *live_service.state.borrow();
+        let mut state = live_service.state();
         if state == ServiceState::Idle(IdleServiceState::Up) {
             return Ok(());
         }
@@ -172,7 +172,7 @@ impl LiveServiceGraph {
         // If the service is down
         if state == ServiceState::Idle(IdleServiceState::Down) {
             trace!("starting service {}", live_service.node.name());
-            live_service.state.replace(ServiceState::Transitioning(
+            live_service.update_state(ServiceState::Transitioning(
                 TransitioningServiceState::Starting,
             ));
             self.start_dependencies(live_service).await?;
@@ -265,11 +265,9 @@ impl LiveServiceGraph {
                 };
                 info!("Service {} is {state}", oneshot.name);
                 live_service.update_state(ServiceState::Idle(state));
-                live_service.tx.send(state).ok();
             }
             Service::Bundle(_) => {
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
-                live_service.tx.send(IdleServiceState::Up).ok();
             }
             Service::Virtual(virtual_service) => {
                 // Start the first provider that is present in the graph
@@ -283,7 +281,6 @@ impl LiveServiceGraph {
                     self.start_service(provider_live).await?;
                 }
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
-                live_service.tx.send(IdleServiceState::Up).ok();
             }
         };
 
@@ -323,7 +320,7 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Result<()> {
-        live_service.state.replace(ServiceState::Transitioning(
+        live_service.update_state(ServiceState::Transitioning(
             TransitioningServiceState::Stopping,
         ));
         match &live_service.node.service {
@@ -349,7 +346,6 @@ impl LiveServiceGraph {
                 // Whatever the stop script did, the service is down now
                 info!("Service {} is down", oneshot.name);
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
-                live_service.tx.send(IdleServiceState::Down).ok();
             }
             Service::Longrun(_) => {
                 if let Some(stop_tx) = live_service.stop_tx.borrow_mut().take() {
@@ -363,7 +359,7 @@ impl LiveServiceGraph {
                     if let Some(provider_live) =
                         self.live_services.get(provider_name.as_str())
                     {
-                        if *provider_live.state.borrow()
+                        if provider_live.state()
                             == ServiceState::Idle(IdleServiceState::Up)
                         {
                             self.stop_service_impl(provider_live).await?;
@@ -372,7 +368,6 @@ impl LiveServiceGraph {
                     }
                 }
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
-                live_service.tx.send(IdleServiceState::Down).ok();
             }
         }
 
@@ -390,9 +385,9 @@ impl LiveServiceGraph {
         // dependency stop before its dependent does.
         for live_service in self.live_services.values() {
             if live_service.node.service.runlevel() == runlevel
-                && *live_service.state.borrow() == ServiceState::Idle(IdleServiceState::Up)
+                && live_service.state() == ServiceState::Idle(IdleServiceState::Up)
             {
-                live_service.state.replace(ServiceState::Transitioning(
+                live_service.update_state(ServiceState::Transitioning(
                     TransitioningServiceState::Stopping,
                 ));
             }
@@ -409,7 +404,7 @@ impl LiveServiceGraph {
                     // started would be wrong. Services still starting are
                     // stopped as well.
                     if live_service.node.service.runlevel() != runlevel
-                        || *live_service.state.borrow()
+                        || live_service.state()
                             == ServiceState::Idle(IdleServiceState::Down)
                     {
                         continue;
@@ -559,7 +554,7 @@ impl LiveServiceGraph {
                 // This service is only the live state and not in the new dependency graph
                 // mark it for removal
                 (true, false) => {
-                    let state = *self.live_services[&name].state.borrow();
+                    let state = self.live_services[&name].state();
                     // If a service is already down, just update it with the new one
                     if matches!(state, ServiceState::Idle(IdleServiceState::Down)) {
                         self.live_services.swap_remove(&name);
@@ -571,7 +566,7 @@ impl LiveServiceGraph {
                 (true, true) => {
                     let new_live_service =
                         LiveService::new(dep_graph.nodes.swap_remove(&name).unwrap());
-                    let state = *self.live_services[&name].state.borrow();
+                    let state = self.live_services[&name].state();
                     // If a service is already down, just update it with
                     // the new one
                     if state == ServiceState::Idle(IdleServiceState::Down) {
@@ -598,7 +593,6 @@ impl LiveServiceGraph {
     ) -> Result<()> {
         let live_service = self.get_service(name)?;
         live_service.update_state(ServiceState::Idle(state));
-        live_service.tx.send(state).ok();
         Ok(())
     }
 

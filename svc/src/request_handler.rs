@@ -153,7 +153,7 @@ impl RequestHandler {
                             Ok(live_service) => {
                                 Ok((
                                     live_service.node.name().to_owned(),
-                                    *live_service.state.borrow(),
+                                    live_service.state(),
                                 ))
                             }
                             Err(err) => Err(err),
@@ -258,7 +258,7 @@ impl RequestHandler {
             .live_services
             .iter()
             .filter(|(_, live_service)| {
-                *live_service.state.borrow() == ServiceState::Idle(IdleServiceState::Down)
+                live_service.state() == ServiceState::Idle(IdleServiceState::Down)
                     && (live_service.remove || live_service.new.is_some())
             })
             .map(|(name, _)| name.clone())
@@ -316,7 +316,7 @@ impl RequestHandler {
                             Ok(live_service) => {
                                 Ok((
                                     live_service.node.name().to_owned(),
-                                    *live_service.state.borrow(),
+                                    live_service.state(),
                                 ))
                             }
                             Err(err) => Err(err),

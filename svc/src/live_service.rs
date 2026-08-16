@@ -14,28 +14,19 @@ use rinit_service::{
     types::Service,
 };
 use tokio::{
-    process::Child,
     sync::{
-        broadcast::{
-            self,
-            Receiver,
-            Sender,
-        },
         oneshot,
+        watch,
     },
     time::timeout,
 };
 
-// This data will be changed frequently
-// To avoid passing &mut LiveService, it is encapsulated by RefCell
 pub struct LiveService {
     pub node: Node,
-    // TransitioningServiceState is only internal and should never be sent/received
-    pub tx: Sender<IdleServiceState>,
-    // Keep a receiving end open so that the sender can always send data
-    _rx: Receiver<IdleServiceState>,
-    pub state: RefCell<ServiceState>,
-    pub child: RefCell<Option<Child>>,
+    // watch keeps the latest state and wakes every waiter on change; unlike
+    // a broadcast channel there is no lag error to mis-handle. send_replace
+    // works with no subscribed receiver, so no receiver is kept around.
+    state: watch::Sender<ServiceState>,
     pub stop_tx: RefCell<Option<oneshot::Sender<()>>>,
     pub remove: bool,
     pub new: Option<Box<LiveService>>,
@@ -43,21 +34,29 @@ pub struct LiveService {
 
 impl LiveService {
     pub fn new(node: Node) -> Self {
-        let (tx, rx) = broadcast::channel(1);
+        let (state, _) = watch::channel(ServiceState::Idle(IdleServiceState::Down));
         Self {
             node,
-            state: RefCell::new(ServiceState::Idle(IdleServiceState::Down)),
-            child: RefCell::new(None),
+            state,
             stop_tx: RefCell::new(None),
             remove: false,
             new: None,
-            tx,
-            _rx: rx,
         }
     }
 
+    pub fn state(&self) -> ServiceState {
+        *self.state.borrow()
+    }
+
+    pub fn update_state(
+        &self,
+        new: ServiceState,
+    ) {
+        self.state.send_replace(new);
+    }
+
     pub fn get_timeout(&self) -> Duration {
-        Duration::from_millis(match *self.state.borrow() {
+        Duration::from_millis(match self.state() {
             ServiceState::Idle(_) => 0,
             ServiceState::Transitioning(state) => {
                 match state {
@@ -95,35 +94,27 @@ impl LiveService {
         })
     }
 
-    /// Wait until we have an idle service state, i.e. non transitioning
+    /// Wait until the service settles in an idle (non-transitioning) state.
     /// A BoxFuture is returned so that it's independent from the live_service
     pub fn wait_idle_state(&self) -> BoxFuture<'static, IdleServiceState> {
-        let state = *self.state.borrow();
-        match state {
-            ServiceState::Transitioning(_) => {
-                let mut rx = self.tx.subscribe();
-                let service_timeout = self.get_timeout();
-                Box::pin(async move {
-                    match timeout(service_timeout, rx.recv()).await {
-                        Ok(res) => {
-                            match res {
-                                Ok(state) => state,
-                                Err(_) => IdleServiceState::Down,
-                            }
-                        }
-                        // the wait timed out
-                        Err(_) => IdleServiceState::Down,
+        let mut rx = self.state.subscribe();
+        let wait_timeout = self.get_timeout();
+        Box::pin(async move {
+            match timeout(
+                wait_timeout,
+                rx.wait_for(|state| matches!(state, ServiceState::Idle(_))),
+            )
+            .await
+            {
+                Ok(Ok(state)) => {
+                    match *state {
+                        ServiceState::Idle(idle) => idle,
+                        ServiceState::Transitioning(_) => unreachable!(),
                     }
-                })
+                }
+                // The sender was dropped or the wait timed out
+                _ => IdleServiceState::Down,
             }
-            ServiceState::Idle(state) => Box::pin(async move { state }),
-        }
-    }
-
-    pub fn update_state(
-        &self,
-        new: ServiceState,
-    ) {
-        self.state.replace(new);
+        })
     }
 }
