@@ -143,27 +143,30 @@ impl DependencyGraph {
         &mut self,
         services: Vec<Service>,
     ) -> bool {
-        services
-            .into_iter()
-            .map(|new_service| -> bool {
-                let (service_index, name, node) = self.nodes.get_full(new_service.name()).unwrap();
-                let existing_service = &node.service;
-                if existing_service == &new_service {
-                    return false;
-                }
+        let mut modified = false;
+        for new_service in services {
+            let (service_index, name, node) = self.nodes.get_full_mut(new_service.name()).unwrap();
+            if node.service == new_service {
+                continue;
+            }
 
-                let name = name.clone();
-                // Remove all instances of this service from Node::dependents
-                let dependencies = existing_service.dependencies().to_owned();
-                for dep in dependencies {
-                    self.nodes.get_mut(&dep).unwrap().remove_dependent(&name);
-                }
-                self.nodes
-                    .insert(new_service.name().to_string(), Node::new(new_service));
-                self.populate_dependents(&[service_index]);
-                true
-            })
-            .any(|res| res)
+            let name = name.clone();
+            // The services depending on this node don't change when its own
+            // definition does; carry its dependents over to the new node
+            let dependents = std::mem::take(&mut node.dependents);
+            // Remove the back-edges registered on the old dependencies
+            let old_dependencies = node.service.dependencies().to_owned();
+            for dep in old_dependencies {
+                self.nodes.get_mut(&dep).unwrap().remove_dependent(&name);
+            }
+
+            let mut new_node = Node::new(new_service);
+            new_node.dependents = dependents;
+            self.nodes[service_index] = new_node;
+            self.populate_dependents(&[service_index]);
+            modified = true;
+        }
+        modified
     }
 
     fn populate_dependents(
@@ -518,6 +521,67 @@ mod test {
 
         graph.disable_services(vec!["foo".to_string()]).unwrap();
         assert_eq!(graph.nodes.len(), 0);
+    }
+
+    fn create_new_service_with_script(
+        name: &str,
+        execute: &str,
+    ) -> Service {
+        Service::Oneshot(Oneshot {
+            name: name.to_string(),
+            start: Script::new(ScriptPrefix::Bash, execute.to_string()),
+            stop: None,
+            options: ServiceOptions::new(),
+            environment: ScriptEnvironment::new(),
+        })
+    }
+
+    #[test]
+    fn replace_existing_nodes_replaces_all_and_keeps_dependents() {
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["top".to_string()],
+                vec![
+                    create_new_service("top", {
+                        let mut options = ServiceOptions::new();
+                        options.dependencies = vec!["bar".to_string(), "foo".to_string()];
+                        options
+                    }),
+                    create_new_service_with_script("bar", "exit 0"),
+                    create_new_service_with_script("foo", "exit 0"),
+                ],
+            )
+            .unwrap();
+
+        // Re-enable another service whose parsed set carries changed
+        // definitions of both existing dependencies
+        graph
+            .add_services(
+                vec!["other".to_string()],
+                vec![
+                    create_new_service("other", {
+                        let mut options = ServiceOptions::new();
+                        options.dependencies = vec!["bar".to_string(), "foo".to_string()];
+                        options
+                    }),
+                    create_new_service_with_script("bar", "exit 1"),
+                    create_new_service_with_script("foo", "exit 1"),
+                ],
+            )
+            .unwrap();
+
+        // Every changed service must have been replaced, not just the first
+        for service in ["bar", "foo"] {
+            let Service::Oneshot(oneshot) = &graph.nodes.get(service).unwrap().service else {
+                panic!("expected a Oneshot");
+            };
+            assert_eq!(oneshot.start.execute, "exit 1", "{service} was not replaced");
+            // The replaced node must keep the back-edges from its dependents
+            let dependents = &graph.nodes.get(service).unwrap().dependents;
+            assert!(dependents.contains("top"), "{service} lost dependent top");
+            assert!(dependents.contains("other"), "{service} lost dependent other");
+        }
     }
 
     #[test]
