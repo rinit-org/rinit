@@ -269,45 +269,54 @@ impl DependencyGraph {
                 .context(ServiceNotEnabledSnafu { service })?;
             self.enabled_services.remove(&node_index);
             if !self.is_node_required(node_index) {
-                self.remove_node(node_index);
+                self.remove_node(service);
             }
 
             Ok(())
         })
     }
 
+    // Removal is name-based: removing a node swaps another node into its
+    // index, so any index held across a (possibly recursive) removal would
+    // be stale.
     fn remove_node(
+        &mut self,
+        name: &str,
+    ) {
+        let Some(index) = self.nodes.get_index_of(name) else {
+            // Already removed through another dependency chain
+            return;
+        };
+
+        let name = name.to_owned();
+        let dependencies = self.nodes[index].service.dependencies().to_owned();
+        for dep in &dependencies {
+            if let Some(dep_node) = self.nodes.get_mut(dep) {
+                dep_node.remove_dependent(&name);
+            }
+        }
+
+        self.swap_remove_index(index);
+
+        for dep in &dependencies {
+            if let Some(dep_index) = self.nodes.get_index_of(dep) {
+                if !self.is_node_required(dep_index) {
+                    self.remove_node(dep);
+                }
+            }
+        }
+    }
+
+    /// Remove the node at `index`, keeping `enabled_services` in sync with
+    /// the node that gets swapped into its place.
+    fn swap_remove_index(
         &mut self,
         index: usize,
     ) {
-        let name = self.nodes[index].name().to_owned();
-        // This node has already been removed from the graph
-        if !self.has_service(&name) {
-            return;
-        }
-
-        self.nodes[index]
-            .service
-            .dependencies()
-            .to_owned()
-            .iter()
-            .for_each(|dep| {
-                let dep_index = self.nodes.get_index_of(dep).unwrap();
-                self.nodes[dep_index].remove_dependent(&name);
-                if !self.is_node_required(dep_index) {
-                    self.remove_node(dep_index)
-                }
-            });
-
-        // The node to remove is the last one
-        if index == self.nodes.len() - 1 {
-            self.nodes.pop();
-            return;
-        }
-
-        let last_index = self.nodes.len() - 1;
-        self.nodes[index] = self.nodes.pop().unwrap().1;
-        // The service that was at last_index is now at index; update enabled_services
+        self.nodes.swap_remove_index(index);
+        self.enabled_services.remove(&index);
+        // The node previously at the highest index now lives at `index`
+        let last_index = self.nodes.len();
         if self.enabled_services.remove(&last_index) {
             self.enabled_services.insert(index);
         }
@@ -509,6 +518,40 @@ mod test {
 
         graph.disable_services(vec!["foo".to_string()]).unwrap();
         assert_eq!(graph.nodes.len(), 0);
+    }
+
+    #[test]
+    fn disable_service_keeps_other_keys_intact() {
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![create_new_service("foo", ServiceOptions::new())],
+            )
+            .unwrap();
+        graph
+            .add_services(
+                vec!["bar".to_string()],
+                vec![create_new_service("bar", ServiceOptions::new())],
+            )
+            .unwrap();
+
+        // "foo" is at index 0; removing it swaps "bar" into its slot
+        graph.disable_services(vec!["foo".to_string()]).unwrap();
+
+        assert_eq!(graph.nodes.len(), 1);
+        assert!(graph.nodes.get("foo").is_none());
+        let bar = graph
+            .nodes
+            .get("bar")
+            .expect("bar must still be reachable under its own name");
+        assert_eq!(bar.name(), "bar");
+        // bar keeps its enabled flag at its new index
+        assert!(
+            graph
+                .enabled_services
+                .contains(&graph.nodes.get_index_of("bar").unwrap())
+        );
     }
 
     #[test]
