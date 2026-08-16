@@ -17,6 +17,7 @@ use crate::{
 };
 
 #[derive(Snafu, Debug, PartialEq, Eq)]
+#[snafu(visibility(pub))]
 pub enum SectionBuilderError {
     #[snafu(display("encountered an error while parsing the field {}", field))]
     ArrayParserError {
