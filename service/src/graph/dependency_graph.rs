@@ -58,7 +58,7 @@ pub enum GraphFileError {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DependencyGraph {
-    pub enabled_services: HashSet<usize>,
+    pub enabled_services: HashSet<String>,
     pub nodes: IndexMap<String, Node>,
 }
 
@@ -120,12 +120,10 @@ impl DependencyGraph {
         services: Vec<Service>,
     ) -> Result<()> {
         services_to_enable.iter().try_for_each(|service| {
-            if let Some(index) = &self.nodes.get_index_of(service) {
-                ensure!(
-                    !self.enabled_services.contains(index),
-                    ServiceAlreadyEnabledSnafu { service }
-                );
-            }
+            ensure!(
+                !self.enabled_services.contains(service.as_str()),
+                ServiceAlreadyEnabledSnafu { service }
+            );
             Ok(())
         })?;
 
@@ -159,10 +157,7 @@ impl DependencyGraph {
         new.populate_dependents(&(index..new.nodes.len()).collect::<Vec<_>>());
 
         // Update enabled services set
-        services_to_enable.iter().for_each(|service| {
-            let index = new.nodes.get_index_of(service).unwrap();
-            new.enabled_services.insert(index);
-        });
+        new.enabled_services.extend(services_to_enable.iter().cloned());
 
         new.check_cycles(
             services_to_enable
@@ -319,12 +314,12 @@ impl DependencyGraph {
         services: Vec<String>,
     ) -> Result<()> {
         services.iter().try_for_each(|service| -> Result<()> {
-            let node_index = self
-                .nodes
-                .get_index_of(service)
-                .context(ServiceNotEnabledSnafu { service })?;
-            self.enabled_services.remove(&node_index);
-            if !self.is_node_required(node_index) {
+            ensure!(
+                self.has_service(service),
+                ServiceNotEnabledSnafu { service }
+            );
+            self.enabled_services.remove(service.as_str());
+            if !self.is_node_required(service) {
                 self.remove_node(service);
             }
 
@@ -333,56 +328,35 @@ impl DependencyGraph {
     }
 
     // Removal is name-based: removing a node swaps another node into its
-    // index, so any index held across a (possibly recursive) removal would
+    // index, so an index held across a (possibly recursive) removal would
     // be stale.
     fn remove_node(
         &mut self,
         name: &str,
     ) {
-        let Some(index) = self.nodes.get_index_of(name) else {
+        let Some(node) = self.nodes.swap_remove(name) else {
             // Already removed through another dependency chain
             return;
         };
 
-        let name = name.to_owned();
-        let dependencies = self.nodes[index].service.dependencies().to_owned();
-        for dep in &dependencies {
+        for dep in node.service.dependencies() {
             if let Some(dep_node) = self.nodes.get_mut(dep) {
-                dep_node.remove_dependent(&name);
+                dep_node.remove_dependent(name);
             }
         }
-
-        self.swap_remove_index(index);
-
-        for dep in &dependencies {
-            if let Some(dep_index) = self.nodes.get_index_of(dep) {
-                if !self.is_node_required(dep_index) {
-                    self.remove_node(dep);
-                }
+        for dep in node.service.dependencies() {
+            if self.has_service(dep) && !self.is_node_required(dep) {
+                self.remove_node(dep);
             }
-        }
-    }
-
-    /// Remove the node at `index`, keeping `enabled_services` in sync with
-    /// the node that gets swapped into its place.
-    fn swap_remove_index(
-        &mut self,
-        index: usize,
-    ) {
-        self.nodes.swap_remove_index(index);
-        self.enabled_services.remove(&index);
-        // The node previously at the highest index now lives at `index`
-        let last_index = self.nodes.len();
-        if self.enabled_services.remove(&last_index) {
-            self.enabled_services.insert(index);
         }
     }
 
     fn is_node_required(
         &self,
-        index: usize,
+        name: &str,
     ) -> bool {
-        self.enabled_services.contains(&index) || self.nodes[index].has_dependents()
+        self.enabled_services.contains(name)
+            || self.nodes.get(name).is_some_and(Node::has_dependents)
     }
 
     #[inline]
@@ -697,12 +671,8 @@ mod test {
             .get("bar")
             .expect("bar must still be reachable under its own name");
         assert_eq!(bar.name(), "bar");
-        // bar keeps its enabled flag at its new index
-        assert!(
-            graph
-                .enabled_services
-                .contains(&graph.nodes.get_index_of("bar").unwrap())
-        );
+        // bar keeps its enabled flag
+        assert!(graph.enabled_services.contains("bar"));
     }
 
     #[test]
