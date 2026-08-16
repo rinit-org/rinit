@@ -37,6 +37,10 @@ pub enum DependencyGraphError {
     DependenciesMustHaveSameRunLevel { service: String, dependency: String },
     #[snafu(display("the dependency {} of service {} is missing", dependency, service))]
     DependenciesUnfulfilledError { service: String, dependency: String },
+    #[snafu(display(
+        "none of the alternatives {group:?} required by service {service} (requires-one) are present"
+    ))]
+    RequiresOneUnfulfilledError { service: String, group: Vec<String> },
     #[snafu(display("service {} is not enabled", service))]
     ServiceNotEnabled { service: String },
     #[snafu(display("service {service} is already enabled"))]
@@ -202,9 +206,15 @@ impl DependencyGraph {
             // definition does; carry its dependents over to the new node
             let dependents = std::mem::take(&mut node.dependents);
             // Remove the back-edges registered on the old dependencies
-            let old_dependencies = node.service.dependencies().to_owned();
+            let old_dependencies = node.service.dependencies();
+            let old_requires_one = node.service.requires_one().to_vec();
             for dep in old_dependencies {
                 self.nodes.get_mut(&dep).unwrap().remove_dependent(&name);
+            }
+            for dep in old_requires_one {
+                if let Some(dep_node) = self.nodes.get_mut(&dep) {
+                    dep_node.remove_dependent(&name);
+                }
             }
 
             let mut new_node = Node::new(new_service);
@@ -223,11 +233,18 @@ impl DependencyGraph {
         services_index.iter().for_each(|index| {
             let (name, node) = self.nodes.get_index(*index).unwrap();
             let name = name.clone();
-            node.service
-                .dependencies()
-                .to_owned()
-                .iter()
-                .for_each(|dep| self.nodes.get_mut(dep).unwrap().add_dependent(name.clone()));
+            let requires_one = node.service.requires_one().to_vec();
+            for dep in node.service.dependencies() {
+                self.nodes.get_mut(&dep).unwrap().add_dependent(name.clone());
+            }
+            // requires-one candidates are an OR-group: not every candidate
+            // needs to exist, but any that do must not be torn down while
+            // this service might still be relying on them.
+            for dep in requires_one {
+                if let Some(dep_node) = self.nodes.get_mut(&dep) {
+                    dep_node.add_dependent(name.clone());
+                }
+            }
         });
     }
 
@@ -259,7 +276,32 @@ impl DependencyGraph {
                             }
                         );
                         Ok(())
-                    })
+                    })?;
+
+                let requires_one = node.service.requires_one();
+                if !requires_one.is_empty() {
+                    ensure!(
+                        requires_one.iter().any(|dep| self.has_service(dep)),
+                        RequiresOneUnfulfilledSnafu {
+                            service: node.name().to_owned(),
+                            group: requires_one.to_vec(),
+                        }
+                    );
+                    requires_one
+                        .iter()
+                        .filter(|dep| self.has_service(dep))
+                        .try_for_each(|dep| -> Result<()> {
+                            ensure!(
+                                self.nodes.get(dep).unwrap().service.runlevel() == runlevel,
+                                DependenciesMustHaveSameRunLevelSnafu {
+                                    service: node.name(),
+                                    dependency: dep
+                                }
+                            );
+                            Ok(())
+                        })?;
+                }
+                Ok(())
             })?;
         Ok(())
     }
@@ -288,21 +330,30 @@ impl DependencyGraph {
     ) -> Result<()> {
         colors.insert(node, Color::Gray);
 
-        self.nodes
-            .get_index(node)
-            .unwrap()
-            .1
-            .service
+        let service = &self.nodes.get_index(node).unwrap().1.service;
+        // requires-one candidates that exist are walked too (conservatively,
+        // as if they were hard edges): the graph can't know at build time
+        // which alternative will actually be picked at start time, so a
+        // cycle through any candidate is treated as a real cycle.
+        let edges: Vec<usize> = service
             .dependencies()
             .iter()
             .map(|dep| self.nodes.get_index_of(dep).unwrap())
-            .try_for_each(|dep| -> Result<()> {
-                match colors.get(&dep).unwrap() {
-                    Color::White => self.visit(colors, dep),
-                    Color::Gray => Err(DependencyGraphError::CycleFoundError {}),
-                    Color::Black => Ok(()),
-                }
-            })?;
+            .chain(
+                service
+                    .requires_one()
+                    .iter()
+                    .filter_map(|dep| self.nodes.get_index_of(dep)),
+            )
+            .collect();
+
+        edges.into_iter().try_for_each(|dep| -> Result<()> {
+            match colors.get(&dep).unwrap() {
+                Color::White => self.visit(colors, dep),
+                Color::Gray => Err(DependencyGraphError::CycleFoundError {}),
+                Color::Black => Ok(()),
+            }
+        })?;
 
         colors.insert(node, Color::Black);
         Ok(())
@@ -338,12 +389,15 @@ impl DependencyGraph {
             return;
         };
 
-        for dep in node.service.dependencies() {
+        let mut deps = node.service.dependencies();
+        deps.extend(node.service.requires_one().iter().cloned());
+
+        for dep in &deps {
             if let Some(dep_node) = self.nodes.get_mut(dep) {
                 dep_node.remove_dependent(name);
             }
         }
-        for dep in node.service.dependencies() {
+        for dep in &deps {
             if self.has_service(dep) && !self.is_node_required(dep) {
                 self.remove_node(dep);
             }
@@ -702,5 +756,86 @@ mod test {
                 dependency: "bar".to_string()
             }
         );
+    }
+
+    #[test]
+    fn requires_is_enforced_like_dependencies() {
+        let mut graph = DependencyGraph::new();
+
+        let res = graph.add_services(
+            vec!["foo".to_string()],
+            vec![create_new_service("foo", {
+                let mut options = ServiceOptions::new();
+                options.requires = vec!["bar".to_string()];
+                options
+            })],
+        );
+        assert_eq!(
+            res,
+            Err(DependencyGraphError::DependenciesUnfulfilledError {
+                dependency: "bar".to_string(),
+                service: "foo".to_string()
+            })
+        );
+
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![
+                    create_new_service("foo", {
+                        let mut options = ServiceOptions::new();
+                        options.requires = vec!["bar".to_string()];
+                        options
+                    }),
+                    create_new_service("bar", ServiceOptions::new()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(graph.nodes.len(), 2);
+        // requires also participates in shutdown ordering, same as dependencies
+        assert!(graph.nodes.get("bar").unwrap().dependents.contains("foo"));
+    }
+
+    #[test]
+    fn requires_one_fails_when_no_candidate_exists() {
+        let mut graph = DependencyGraph::new();
+
+        let res = graph.add_services(
+            vec!["foo".to_string()],
+            vec![create_new_service("foo", {
+                let mut options = ServiceOptions::new();
+                options.requires_one = vec!["bar".to_string(), "baz".to_string()];
+                options
+            })],
+        );
+        assert_eq!(
+            res,
+            Err(DependencyGraphError::RequiresOneUnfulfilledError {
+                service: "foo".to_string(),
+                group: vec!["bar".to_string(), "baz".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn requires_one_is_satisfied_by_a_single_candidate() {
+        let mut graph = DependencyGraph::new();
+
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![
+                    create_new_service("foo", {
+                        let mut options = ServiceOptions::new();
+                        options.requires_one = vec!["bar".to_string(), "baz".to_string()];
+                        options
+                    }),
+                    // Only "baz" is present; "bar" is never installed
+                    create_new_service("baz", ServiceOptions::new()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(graph.nodes.len(), 2);
+        assert!(graph.nodes.get("baz").unwrap().dependents.contains("foo"));
     }
 }

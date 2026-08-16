@@ -23,12 +23,34 @@ impl Service {
         }
     }
 
-    pub fn dependencies(&self) -> &[String] {
+    /// The set of services that must be up before this one starts, and that
+    /// this one waits on/blocks on during shutdown. `requires` is a hard
+    /// dependency exactly like `dependencies` (same graph edges, same
+    /// ordering, same start/stop enforcement) — it exists as a separate
+    /// service-file key purely so authors can spell it however reads best,
+    /// not because it behaves differently.
+    pub fn dependencies(&self) -> Vec<String> {
         match &self {
-            Self::Bundle(bundle) => &bundle.options.contents,
-            Self::Longrun(longrun) => &longrun.options.dependencies,
-            Self::Oneshot(oneshot) => &oneshot.options.dependencies,
-            // TODO: What should be done here?
+            Self::Bundle(bundle) => bundle.options.contents.clone(),
+            Self::Longrun(longrun) => {
+                merge_unique(&longrun.options.dependencies, &longrun.options.requires)
+            }
+            Self::Oneshot(oneshot) => {
+                merge_unique(&oneshot.options.dependencies, &oneshot.options.requires)
+            }
+            Self::Virtual(_virtual_service) => Vec::new(),
+        }
+    }
+
+    /// Alternative groups: for each group, at least one of the named
+    /// services must come up before this one starts. Unlike
+    /// [`Service::dependencies`], a missing or failed candidate is only
+    /// fatal if every candidate in its group is missing/failed.
+    pub fn requires_one(&self) -> &[String] {
+        match &self {
+            Self::Bundle(_) => &[],
+            Self::Longrun(longrun) => &longrun.options.requires_one,
+            Self::Oneshot(oneshot) => &oneshot.options.requires_one,
             Self::Virtual(_virtual_service) => &[],
         }
     }
@@ -52,4 +74,20 @@ impl Service {
             Service::Virtual(_) => RunLevel::Default,
         }
     }
+}
+
+/// `a` followed by every element of `b` not already present in `a`,
+/// preserving order. Used to fold `requires` into `dependencies` without
+/// creating duplicate graph edges when a name appears in both.
+fn merge_unique(
+    a: &[String],
+    b: &[String],
+) -> Vec<String> {
+    let mut merged = a.to_vec();
+    for item in b {
+        if !merged.contains(item) {
+            merged.push(item.clone());
+        }
+    }
+    merged
 }

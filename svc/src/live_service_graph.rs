@@ -13,6 +13,7 @@ use rinit_ipc::request_error::{
     DependentsStillRunningSnafu,
     LogicError,
     RequestError,
+    RequiresOneFailedToStartSnafu,
     RunLevelMustMatchSnafu,
     ServiceFailedToStartSnafu,
     ServiceNotFoundSnafu,
@@ -197,11 +198,11 @@ impl LiveServiceGraph {
             .node
             .service
             .dependencies()
-            .iter()
+            .into_iter()
             .map(move |dep| async move {
-                let dep_service = self.live_services.get(dep).with_context(|| {
+                let dep_service = self.live_services.get(&dep).with_context(|| {
                     ServiceNotFoundSnafu {
-                        service: dep.to_string(),
+                        service: dep.clone(),
                     }
                 })?;
                 if dep_service.wait_idle_state().await == IdleServiceState::Down {
@@ -214,6 +215,23 @@ impl LiveServiceGraph {
             .collect();
         for future in futures {
             future.await?;
+        }
+
+        // requires-one is an OR-group: try each candidate that exists in the
+        // graph, in file order, and stop at the first that is already up or
+        // comes up successfully. A candidate failing to start just means
+        // trying the next one — whether the group as a whole was satisfied
+        // is checked afterwards in wait_on_deps_starting.
+        for dep in live_service.node.service.requires_one() {
+            let Some(dep_service) = self.live_services.get(dep) else {
+                continue;
+            };
+            if dep_service.wait_idle_state().await == IdleServiceState::Up {
+                break;
+            }
+            if self.start_service(dep_service).await.is_ok() {
+                break;
+            }
         }
 
         Ok(())
@@ -292,15 +310,35 @@ impl LiveServiceGraph {
         live_service: &LiveService,
     ) -> Result<()> {
         for dep in live_service.node.service.dependencies() {
-            let dep_service = &self.live_services[dep];
+            let dep_service = &self.live_services[&dep];
             let state = dep_service.wait_idle_state().await;
             ensure!(
                 state == IdleServiceState::Up,
                 DependencyFailedToStartSnafu {
                     service: live_service.node.name().to_string(),
-                    dependency: dep.to_string(),
+                    dependency: dep,
                 }
             )
+        }
+
+        let requires_one = live_service.node.service.requires_one();
+        if !requires_one.is_empty() {
+            let mut satisfied = false;
+            for dep in requires_one {
+                if let Some(dep_service) = self.live_services.get(dep) {
+                    if dep_service.wait_idle_state().await == IdleServiceState::Up {
+                        satisfied = true;
+                        break;
+                    }
+                }
+            }
+            ensure!(
+                satisfied,
+                RequiresOneFailedToStartSnafu {
+                    service: live_service.node.name().to_string(),
+                    group: requires_one.to_vec(),
+                }
+            );
         }
 
         Ok(())

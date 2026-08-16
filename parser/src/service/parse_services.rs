@@ -66,15 +66,24 @@ pub fn parse_services(
             NameNotMatchingFileSnafu { service_file: file }
         );
         // Skip services that we can't found, the dependency graph will
-        // handle the error
-        to_parse.extend(service.dependencies().iter().filter_map(|service| {
-            if services_already_parsed.insert(service.clone()) {
-                get_service_file(service, &service_dirs, system)
-                    .map(|(file, instance)| (service.clone(), file, instance))
-            } else {
-                None
-            }
-        }));
+        // handle the error. requires-one candidates are included too: any
+        // that exist on disk get parsed so the graph can pick among them,
+        // and a missing one is fine since it's only ever one alternative
+        // among possibly several.
+        to_parse.extend(
+            service
+                .dependencies()
+                .iter()
+                .chain(service.requires_one().iter())
+                .filter_map(|service| {
+                    if services_already_parsed.insert(service.clone()) {
+                        get_service_file(service, &service_dirs, system)
+                            .map(|(file, instance)| (service.clone(), file, instance))
+                    } else {
+                        None
+                    }
+                }),
+        );
 
         results.push(service);
     }
@@ -160,7 +169,7 @@ mod test {
         assert!(names.contains(&"base@tty1"));
 
         let getty = services.iter().find(|s| s.name() == "getty@tty1").unwrap();
-        assert_eq!(getty.dependencies(), &["base@tty1".to_string()]);
+        assert_eq!(getty.dependencies(), vec!["base@tty1".to_string()]);
         let Service::Oneshot(getty) = getty else {
             panic!("expected a Oneshot");
         };

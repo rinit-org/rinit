@@ -17,6 +17,10 @@ pub enum RequestError {
 pub enum LogicError {
     #[snafu(display("dependency {dependency} failed to start for service {service}"))]
     DependencyFailedToStart { service: String, dependency: String },
+    #[snafu(display(
+        "none of the requires-one alternatives {group:?} came up for service {service}"
+    ))]
+    RequiresOneFailedToStart { service: String, group: Vec<String> },
     #[snafu(display("service {service} dependendents {dependents:?} are still running"))]
     DependentsStillRunning {
         service: String,
