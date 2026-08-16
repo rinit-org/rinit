@@ -404,24 +404,34 @@ impl LiveServiceGraph {
         let (_res, futures) = unsafe {
             TokioScope::scope_and_collect(|s| {
                 for (service, live_service) in &self.live_services {
+                    // Skip services that are already down: running a
+                    // oneshot's stop script for a service that never
+                    // started would be wrong. Services still starting are
+                    // stopped as well.
+                    if live_service.node.service.runlevel() != runlevel
+                        || *live_service.state.borrow()
+                            == ServiceState::Idle(IdleServiceState::Down)
+                    {
+                        continue;
+                    }
                     s.spawn(async move {
-                        if live_service.node.service.runlevel() == runlevel {
-                            let dependents = self.get_dependents(live_service);
-                            for dependent in dependents {
-                                // Wait until the dependent is down
-                                // TODO: Log
-                                if dependent.wait_idle_state().await != IdleServiceState::Down {
-                                    // Service did not go down; log and continue
-                                }
+                        let dependents = self.get_dependents(live_service);
+                        for dependent in dependents {
+                            // Wait until the dependent is down
+                            if dependent.wait_idle_state().await != IdleServiceState::Down {
+                                warn!(
+                                    "dependent {} of {service} did not go down",
+                                    dependent.node.name()
+                                );
                             }
-                            if let Err(err) = self.stop_service_impl(live_service).await {
-                                error!("failed to stop service {service}: {err}");
-                            }
+                        }
+                        if let Err(err) = self.stop_service_impl(live_service).await {
+                            error!("failed to stop service {service}: {err}");
+                        }
 
-                            // Wait for the service to reach an idle (down) state
-                            if live_service.wait_idle_state().await != IdleServiceState::Down {
-                                warn!("service {service} did not stop cleanly");
-                            }
+                        // Wait for the service to reach an idle (down) state
+                        if live_service.wait_idle_state().await != IdleServiceState::Down {
+                            warn!("service {service} did not stop cleanly");
                         }
                     });
                 }
