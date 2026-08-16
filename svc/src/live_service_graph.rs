@@ -1,7 +1,6 @@
 use std::{
     self,
     collections::HashMap,
-    io,
 };
 
 use async_recursion::async_recursion;
@@ -60,10 +59,10 @@ pub struct LiveServiceGraph {
 
 #[derive(Snafu, Debug)]
 pub enum SystemError {
-    #[snafu(display("error reading dependency graph from disk: {source}"))]
-    ReadGraphError { source: io::Error },
-    #[snafu(display("error deserializing json: {source}"))]
-    JsonDeserializeError { source: serde_json::Error },
+    #[snafu(display("error loading dependency graph from disk: {source}"))]
+    LoadGraphError {
+        source: rinit_service::graph::GraphFileError,
+    },
     #[snafu(display("error when joining tasks: {source}"))]
     JoinError { source: tokio::task::JoinError },
 }
@@ -108,13 +107,8 @@ type Result<T> = std::result::Result<T, LiveGraphError>;
 
 impl LiveServiceGraph {
     pub fn new(config: Dirs) -> Result<Self> {
-        let graph_file = config.graph_filename();
-        let graph: DependencyGraph = if graph_file.exists() {
-            serde_json::from_slice(&std::fs::read(graph_file).with_context(|_| ReadGraphSnafu)?)
-                .with_context(|_| JsonDeserializeSnafu)?
-        } else {
-            DependencyGraph::new()
-        };
+        let graph = DependencyGraph::load(&config.graph_filename())
+            .with_context(|_| LoadGraphSnafu)?;
         Ok(Self {
             live_services: graph
                 .nodes
@@ -458,9 +452,8 @@ impl LiveServiceGraph {
                 path: graph_file.to_string_lossy()
             }
         );
-        let mut dep_graph: DependencyGraph =
-            serde_json::from_slice(&std::fs::read(graph_file).with_context(|_| ReadGraphSnafu)?)
-                .with_context(|_| JsonDeserializeSnafu)?;
+        let mut dep_graph =
+            DependencyGraph::load(&graph_file).with_context(|_| LoadGraphSnafu)?;
 
         // Assume that the depedency graph only contains services that are needed
         // and that is correct. This way we can skip checking dependencies and other

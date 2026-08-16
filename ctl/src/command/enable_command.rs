@@ -1,5 +1,3 @@
-use std::fs;
-
 use eyre::{
     bail,
     ensure,
@@ -47,31 +45,11 @@ impl EnableCommand {
             "duplicated service found"
         );
         let graph_file = dirs.graph_filename();
-        let mut graph: DependencyGraph = if graph_file.exists() {
-            serde_json::from_slice(
-                &fs::read(&graph_file).with_context(|| format!("unable to read graph from file {:?}", graph_file)
-                )?[..],
-            )
-            .context("unable to deserialize the dependency graph")?
-        } else {
-            DependencyGraph::new()
-        };
+        let mut graph =
+            DependencyGraph::load(&graph_file).context("unable to load the dependency graph")?;
 
         let uid = unsafe { libc::getuid() };
         let system_mode = uid == 0;
-
-        let save_graph = |graph: &DependencyGraph| -> Result<()> {
-            fs::create_dir_all(graph_file.parent().unwrap()).with_context(|| {
-                format!("unable to create parent directory of file {:?}", graph_file)
-            })?;
-            fs::write(
-                &graph_file,
-                serde_json::to_vec(&graph).context("unable to serialize the dependency graph")?,
-            )
-            .with_context(|| format!("unable to write the dependency graph to {:?}", graph_file))?;
-
-            Ok(())
-        };
 
         let mut success = true;
         if self.atomic_changes {
@@ -97,7 +75,9 @@ impl EnableCommand {
             graph
                 .add_services(self.services.clone(), services)
                 .context("unable to add the parsed services to the dependency graph")?;
-            save_graph(&graph)?;
+            graph
+                .save(&graph_file)
+                .context("unable to save the dependency graph")?;
             println!("All the services have been enabled.");
             // In this case we have enabled all services at once
             // Ask for a graph reload
@@ -177,7 +157,9 @@ impl EnableCommand {
                 }
                 // Always save the graph. We save after each service, so that in case of any
                 // error, we have already it saved to disk and we can exit this function
-                save_graph(&graph)?;
+                graph
+                .save(&graph_file)
+                .context("unable to save the dependency graph")?;
                 println!("Service {service} has been enabled");
                 if let Some(conn) = &mut conn {
                     let request = Request::ReloadGraph;

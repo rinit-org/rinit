@@ -1,5 +1,3 @@
-use std::fs;
-
 use eyre::{
     ContextCompat,
     ensure,
@@ -42,11 +40,8 @@ impl DisableCommand {
             graph_file.exists(),
             "the graph has not been initialized yet"
         );
-        let mut graph: DependencyGraph = serde_json::from_slice(
-            &fs::read(&graph_file)
-                .with_context(|| format!("unable to read graph from file {:?}", graph_file))?[..],
-        )
-        .context("unable to deserialize the dependency graph")?;
+        let mut graph =
+            DependencyGraph::load(&graph_file).context("unable to load the dependency graph")?;
         if self.atomic_changes {
             for service in &self.services {
                 // Check runlevel of all services to disable
@@ -93,11 +88,9 @@ impl DisableCommand {
                 })?;
         }
 
-        fs::write(
-            &graph_file,
-            serde_json::to_vec(&graph).context("unable to serialize the dependency graph")?,
-        )
-        .with_context(|| format!("unable to write the dependency graph to {:?}", graph_file))?;
+        graph
+            .save(&graph_file)
+            .context("unable to save the dependency graph")?;
 
         if let Ok(mut conn) = AsyncConnection::new_host_address().await {
             let request = Request::ReloadGraph;

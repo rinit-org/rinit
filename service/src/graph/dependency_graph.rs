@@ -1,6 +1,14 @@
-use std::collections::{
-    HashMap,
-    HashSet,
+use std::{
+    collections::{
+        HashMap,
+        HashSet,
+    },
+    fs,
+    io,
+    path::{
+        Path,
+        PathBuf,
+    },
 };
 
 use indexmap::IndexMap;
@@ -11,6 +19,7 @@ use serde::{
 use snafu::{
     ensure,
     OptionExt,
+    ResultExt,
     Snafu,
 };
 
@@ -35,6 +44,18 @@ pub enum DependencyGraphError {
     ServiceAlreadyEnabled { service: String },
 }
 
+#[derive(Debug, Snafu)]
+pub enum GraphFileError {
+    #[snafu(display("unable to read the dependency graph from {}: {source}", path.display()))]
+    ReadGraphFile { path: PathBuf, source: io::Error },
+    #[snafu(display("unable to deserialize the dependency graph: {source}"))]
+    DeserializeGraph { source: serde_json::Error },
+    #[snafu(display("unable to serialize the dependency graph: {source}"))]
+    SerializeGraph { source: serde_json::Error },
+    #[snafu(display("unable to write the dependency graph to {}: {source}", path.display()))]
+    WriteGraphFile { path: PathBuf, source: io::Error },
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DependencyGraph {
     pub enabled_services: HashSet<usize>,
@@ -53,6 +74,32 @@ impl DependencyGraph {
             enabled_services: HashSet::new(),
             nodes: IndexMap::new(),
         }
+    }
+
+    /// Load the graph stored at `path`, or an empty graph if no file exists.
+    pub fn load(path: &Path) -> Result<Self, GraphFileError> {
+        if !path.exists() {
+            return Ok(Self::new());
+        }
+        let bytes = fs::read(path).context(ReadGraphFileSnafu { path })?;
+        serde_json::from_slice(&bytes).context(DeserializeGraphSnafu)
+    }
+
+    /// Persist the graph to `path` atomically (write to a temporary file in
+    /// the same directory, then rename over the target), so that a crash
+    /// mid-write can never leave a corrupt graph behind.
+    pub fn save(
+        &self,
+        path: &Path,
+    ) -> Result<(), GraphFileError> {
+        let json = serde_json::to_vec(self).context(SerializeGraphSnafu)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).context(WriteGraphFileSnafu { path })?;
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, json).context(WriteGraphFileSnafu { path: &tmp })?;
+        fs::rename(&tmp, path).context(WriteGraphFileSnafu { path })?;
+        Ok(())
     }
 }
 
