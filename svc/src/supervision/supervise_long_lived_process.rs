@@ -57,6 +57,21 @@ async fn wait_for_ready(sock: &UnixDatagram) -> Result<()> {
     }
 }
 
+/// How long to wait for `READY=1` on the notify socket before giving up and
+/// retrying. `notify`'s value is the number of seconds to wait; 0 (or the
+/// field being merely present with no override intent) falls back to the
+/// script's generic millisecond `timeout`, which defaults to 3s and is
+/// usually too short for a real daemon doing sd_notify readiness signalling.
+fn notify_timeout(
+    script: &rinit_service::types::Script,
+    script_timeout: Duration,
+) -> Duration {
+    script
+        .notify
+        .filter(|&seconds| seconds > 0)
+        .map_or(script_timeout, |seconds| Duration::from_secs(seconds as u64))
+}
+
 /// Try to start the longrun process, retrying up to max_deaths times.
 ///
 /// If `notify_socket` is provided, waits for `READY=1` on the socket instead
@@ -71,6 +86,7 @@ async fn try_start_process(
 ) -> Result<Option<RunningScript>> {
     let script = &longrun.run;
     let script_timeout = Duration::from_millis(script.timeout as u64);
+    let notify_timeout = notify_timeout(script, script_timeout);
     let mut time_tried = 0u8;
 
     loop {
@@ -110,7 +126,7 @@ async fn try_start_process(
                     }
                     None
                 }
-                ready = timeout(script_timeout, wait_for_ready(sock)) => {
+                ready = timeout(notify_timeout, wait_for_ready(sock)) => {
                     match ready {
                         Ok(Ok(())) => Some(RunningScript { child, logger, logger_stop }),
                         Ok(Err(e)) => return Err(e).context("notify socket error"),
@@ -302,6 +318,38 @@ mod test {
     use tokio::sync::oneshot;
 
     use super::*;
+
+    #[test]
+    fn notify_timeout_uses_seconds_value() {
+        let mut script = Script::new(ScriptPrefix::Bash, "true".to_string());
+        script.timeout = 3000;
+        script.notify = Some(30);
+        assert_eq!(
+            notify_timeout(&script, Duration::from_millis(script.timeout as u64)),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn notify_timeout_zero_falls_back_to_script_timeout() {
+        let mut script = Script::new(ScriptPrefix::Bash, "true".to_string());
+        script.timeout = 3000;
+        script.notify = Some(0);
+        assert_eq!(
+            notify_timeout(&script, Duration::from_millis(script.timeout as u64)),
+            Duration::from_millis(3000)
+        );
+    }
+
+    #[test]
+    fn notify_timeout_absent_falls_back_to_script_timeout() {
+        let mut script = Script::new(ScriptPrefix::Bash, "true".to_string());
+        script.timeout = 3000;
+        assert_eq!(
+            notify_timeout(&script, Duration::from_millis(script.timeout as u64)),
+            Duration::from_millis(3000)
+        );
+    }
 
     fn make_longrun(
         execute: &str,
