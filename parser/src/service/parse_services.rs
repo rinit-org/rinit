@@ -35,9 +35,6 @@ pub enum ServicesParserError {
     NameNotMatchingFile { service_file: PathBuf },
 }
 
-unsafe impl Send for ServicesParserError {}
-unsafe impl Sync for ServicesParserError {}
-
 pub fn parse_services(
     services: Vec<String>,
     dirs: &Dirs,

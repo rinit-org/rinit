@@ -34,13 +34,11 @@ pub enum ParseServiceError {
     #[snafu(display("whiile reading file {:?}", path))]
     ServiceBuild {
         path: PathBuf,
-        source: Box<dyn Error>,
+        source: Box<dyn Error + Send + Sync>,
     },
     #[snafu(display("unable to read type of service in file {:?} at line 2", path))]
     TypeNotFound { path: PathBuf },
 }
-
-unsafe impl Send for ParseServiceError {}
 
 type Result<T, E = ParseServiceError> = std::result::Result<T, E>;
 

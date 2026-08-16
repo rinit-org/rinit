@@ -72,6 +72,3 @@ impl fmt::Display for TransitioningServiceState {
         )
     }
 }
-
-unsafe impl Send for ServiceState {}
-unsafe impl Sync for ServiceState {}

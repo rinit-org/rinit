@@ -79,7 +79,7 @@ macro_rules! parse_sections{
 }}
 
 pub trait ServiceBuilder {
-    fn build(self) -> Result<Service, Box<dyn snafu::Error>>;
+    fn build(self) -> Result<Service, Box<dyn snafu::Error + Send + Sync>>;
     fn parse(
         &mut self,
         lines: &[&str],
@@ -161,7 +161,7 @@ impl LongrunBuilder {
 }
 
 impl ServiceBuilder for BundleBuilder {
-    fn build(self) -> Result<Service, Box<dyn Error>> {
+    fn build(self) -> Result<Service, Box<dyn Error + Send + Sync>> {
         Ok(Service::Bundle(Bundle {
             name: self.name,
             options: self
@@ -175,7 +175,7 @@ impl ServiceBuilder for BundleBuilder {
 }
 
 impl ServiceBuilder for OneshotBuilder {
-    fn build(self) -> Result<Service, Box<dyn Error>> {
+    fn build(self) -> Result<Service, Box<dyn Error + Send + Sync>> {
         Ok(Service::Oneshot(Oneshot {
             name: self.name,
             start: self
@@ -212,7 +212,7 @@ impl ServiceBuilder for OneshotBuilder {
 }
 
 impl ServiceBuilder for LongrunBuilder {
-    fn build(self) -> Result<Service, Box<dyn Error>> {
+    fn build(self) -> Result<Service, Box<dyn Error + Send + Sync>> {
         Ok(Service::Longrun(Longrun {
             name: self.name,
             run: self
