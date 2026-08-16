@@ -467,7 +467,17 @@ impl LiveServiceGraph {
             .node
             .dependents
             .iter()
-            .map(|dependant| &self.live_services[dependant])
+            .filter_map(|dependent| {
+                let dependent_service = self.live_services.get(dependent);
+                if dependent_service.is_none() {
+                    // Can happen when a graph reload removed the dependent
+                    warn!(
+                        "dependent {dependent} of {} is not in the live graph",
+                        live_service.node.name()
+                    );
+                }
+                dependent_service
+            })
             .collect()
     }
 
