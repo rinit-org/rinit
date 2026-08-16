@@ -14,7 +14,10 @@ use rinit_service::{
     types::RunLevel,
 };
 
-use crate::Dirs;
+use crate::{
+    util::ensure_no_duplicates,
+    Dirs,
+};
 
 #[derive(Parser)]
 pub struct DisableCommand {
@@ -30,11 +33,7 @@ impl DisableCommand {
         self,
         config: Dirs,
     ) -> Result<()> {
-        // TODO: Print duplicated service
-        ensure!(
-            !(1..self.services.len()).any(|i| self.services[i..].contains(&self.services[i - 1])),
-            "duplicated service found"
-        );
+        ensure_no_duplicates(&self.services)?;
         let graph_file = config.graph_filename();
         ensure!(
             graph_file.exists(),

@@ -1,13 +1,10 @@
-use eyre::{
-    ensure,
-    Result,
-};
 use clap::Parser;
-use rinit_ipc::AsyncConnection;
+use eyre::Result;
+use rinit_ipc::Request;
 use rinit_service::types::RunLevel;
 
 use crate::{
-    util::start_service,
+    util::send_service_requests,
     Dirs,
 };
 
@@ -23,26 +20,10 @@ impl StartCommand {
         self,
         _config: Dirs,
     ) -> Result<()> {
-        // TODO: Print duplicated service
-        ensure!(
-            !(1..self.services.len()).any(|i| self.services[i..].contains(&self.services[i - 1])),
-            "duplicated service found"
-        );
-
-        let mut conn = AsyncConnection::new_host_address().await?;
-        let mut error = false;
-        for service in self.services {
-            if start_service(&mut conn, &service, self.runlevel).await? {
-                println!("Service {service} started successfully.");
-            } else {
-                println!("Service {service} failed to start.");
-                error = true;
-            }
-        }
-
-        if error {
-            std::process::exit(1);
-        }
-        Ok(())
+        let runlevel = self.runlevel;
+        send_service_requests(self.services, "start", "started", move |service| {
+            Request::StartService { service, runlevel }
+        })
+        .await
     }
 }

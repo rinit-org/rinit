@@ -16,7 +16,10 @@ use rinit_service::{
 };
 
 use crate::{
-    util::start_service,
+    util::{
+        ensure_no_duplicates,
+        start_service,
+    },
     Dirs,
 };
 
@@ -39,11 +42,7 @@ impl EnableCommand {
         self,
         dirs: Dirs,
     ) -> Result<()> {
-        // TODO: Print duplicated service
-        ensure!(
-            !(1..self.services.len()).any(|i| self.services[i..].contains(&self.services[i - 1])),
-            "duplicated service found"
-        );
+        ensure_no_duplicates(&self.services)?;
         let graph_file = dirs.graph_filename();
         let mut graph =
             DependencyGraph::load(&graph_file).context("unable to load the dependency graph")?;

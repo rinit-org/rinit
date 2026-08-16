@@ -3,10 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use eyre::{
-    ensure,
-    Result,
-};
+use eyre::Result;
 use clap::Parser;
 use futures::stream::StreamExt;
 use itertools::Itertools;
@@ -22,7 +19,10 @@ use rinit_service::service_state::{
     TransitioningServiceState,
 };
 
-use crate::Dirs;
+use crate::{
+    util::ensure_no_duplicates,
+    Dirs,
+};
 
 /// ANSI color codes — only emitted when stdout is a terminal.
 fn colored_state(state: &ServiceState) -> String {
@@ -52,11 +52,7 @@ impl StatusCommand {
         self,
         _config: Dirs,
     ) -> Result<()> {
-        // TODO: Print duplicated service
-        ensure!(
-            !(1..self.services.len()).any(|i| self.services[i..].contains(&self.services[i - 1])),
-            "duplicated service found"
-        );
+        ensure_no_duplicates(&self.services)?;
 
         let states = if self.services.is_empty() {
             let mut conn = AsyncConnection::new_host_address().await?;
