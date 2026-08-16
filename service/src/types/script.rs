@@ -19,6 +19,30 @@ pub struct InvalidScriptPrefixError {
     prefix: String,
 }
 
+/// A `setrlimit(2)`-style soft/hard limit pair. `u64::MAX` means
+/// `RLIM_INFINITY` (they are the same value on Linux).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RLimit {
+    pub soft: u64,
+    pub hard: u64,
+}
+
+/// Per-script resource limits, applied with `setrlimit(2)` before exec.
+#[skip_serializing_none]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub nofile: Option<RLimit>,
+    pub nproc: Option<RLimit>,
+    pub core: Option<RLimit>,
+    pub r#as: Option<RLimit>,
+}
+
+impl ResourceLimits {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl TryFrom<String> for ScriptPrefix {
     type Error = InvalidScriptPrefixError;
 
@@ -75,6 +99,18 @@ pub struct Script {
     pub user: Option<String>,
     pub group: Option<String>,
     pub notify: Option<u8>,
+    /// Directory to chdir into before exec, equivalent to systemd's
+    /// WorkingDirectory
+    pub working_directory: Option<String>,
+    /// The process umask, e.g. 0o022
+    pub umask: Option<u32>,
+    /// Scheduling priority passed to setpriority(2), -20 (highest) to 19
+    /// (lowest)
+    pub nice: Option<i32>,
+    /// Written to /proc/self/oom_score_adj before exec, -1000 to 1000
+    pub oom_score_adjust: Option<i32>,
+    #[serde(default, skip_serializing_if = "ResourceLimits::is_empty")]
+    pub rlimits: ResourceLimits,
 }
 
 impl Script {
@@ -134,6 +170,11 @@ impl Script {
             user: None,
             group: None,
             notify: None,
+            working_directory: None,
+            umask: None,
+            nice: None,
+            oom_score_adjust: None,
+            rlimits: ResourceLimits::default(),
         }
     }
 

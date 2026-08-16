@@ -7,6 +7,8 @@ use std::{
 use nix::sys::signal::Signal;
 use rinit_service::types::{
     InvalidScriptPrefixError,
+    RLimit,
+    ResourceLimits,
     Script,
 };
 use snafu::{
@@ -61,6 +63,58 @@ where
         })
 }
 
+fn get_opt_int<T>(
+    values: &mut HashMap<&'static str, String>,
+    key: &'static str,
+) -> Result<Option<T>, ScriptBuilderError>
+where
+    T: std::str::FromStr<Err = ParseIntError>,
+{
+    values
+        .remove(key)
+        .map(|value| value.parse())
+        .transpose()
+        .with_context(|_| {
+            InvalidIntegerSnafu {
+                key: key.to_string(),
+            }
+        })
+}
+
+/// Parse one side of a `soft[:hard]` rlimit value; "infinity" maps to
+/// `RLIM_INFINITY`, which is `u64::MAX` on Linux.
+fn parse_rlimit_value(value: &str) -> Result<u64, ParseIntError> {
+    if value == "infinity" {
+        Ok(u64::MAX)
+    } else {
+        value.parse()
+    }
+}
+
+fn get_rlimit(
+    values: &mut HashMap<&'static str, String>,
+    key: &'static str,
+) -> Result<Option<RLimit>, ScriptBuilderError> {
+    values
+        .remove(key)
+        .map(|value| -> Result<RLimit, ParseIntError> {
+            let (soft, hard) = match value.split_once(':') {
+                Some((soft, hard)) => (parse_rlimit_value(soft)?, parse_rlimit_value(hard)?),
+                None => {
+                    let limit = parse_rlimit_value(&value)?;
+                    (limit, limit)
+                }
+            };
+            Ok(RLimit { soft, hard })
+        })
+        .transpose()
+        .with_context(|_| {
+            InvalidIntegerSnafu {
+                key: key.to_string(),
+            }
+        })
+}
+
 impl SectionBuilder for ScriptBuilder {
     fn build(
         &mut self,
@@ -107,6 +161,24 @@ impl SectionBuilder for ScriptBuilder {
                             key: "notify".to_string(),
                         }
                     })?;
+                let working_directory = values.remove("working_directory");
+                let umask = values
+                    .remove("umask")
+                    .map(|value| u32::from_str_radix(&value, 8))
+                    .transpose()
+                    .with_context(|_| {
+                        InvalidIntegerSnafu {
+                            key: "umask".to_string(),
+                        }
+                    })?;
+                let nice = get_opt_int(values, "nice")?;
+                let oom_score_adjust = get_opt_int(values, "oom_score_adjust")?;
+                let rlimits = ResourceLimits {
+                    nofile: get_rlimit(values, "rlimit_nofile")?,
+                    nproc: get_rlimit(values, "rlimit_nproc")?,
+                    core: get_rlimit(values, "rlimit_core")?,
+                    r#as: get_rlimit(values, "rlimit_as")?,
+                };
                 Ok(Script {
                     prefix,
                     execute,
@@ -117,6 +189,11 @@ impl SectionBuilder for ScriptBuilder {
                     user,
                     group,
                     notify,
+                    working_directory,
+                    umask,
+                    nice,
+                    oom_score_adjust,
+                    rlimits,
                 })
             })(values),
         );
@@ -132,6 +209,14 @@ impl SectionBuilder for ScriptBuilder {
             "user",
             "group",
             "notify",
+            "working_directory",
+            "umask",
+            "nice",
+            "oom_score_adjust",
+            "rlimit_nofile",
+            "rlimit_nproc",
+            "rlimit_core",
+            "rlimit_as",
         ]
     }
 
@@ -163,5 +248,45 @@ mod test {
         let script = builder.script.unwrap().unwrap();
         assert_eq!(script.prefix, ScriptPrefix::Bash);
         assert_eq!(script.execute, "    exit 0\n".to_string());
+    }
+
+    #[test]
+    fn parse_resource_options() {
+        let mut builder = ScriptBuilder::new();
+        assert!(
+            builder
+                .parse_until_next_section(&[
+                    "prefix = bash",
+                    "execute = (",
+                    "    exit 0",
+                    ")",
+                    "working_directory = /var/lib/app",
+                    "umask = 027",
+                    "nice = -5",
+                    "oom_score_adjust = -500",
+                    "rlimit_nofile = 1024:4096",
+                    "rlimit_nproc = 64",
+                    "rlimit_core = 0",
+                    "rlimit_as = infinity",
+                ])
+                .unwrap()
+                .is_empty()
+        );
+
+        let script = builder.script.unwrap().unwrap();
+        assert_eq!(script.working_directory, Some("/var/lib/app".to_string()));
+        assert_eq!(script.umask, Some(0o027));
+        assert_eq!(script.nice, Some(-5));
+        assert_eq!(script.oom_score_adjust, Some(-500));
+        assert_eq!(
+            script.rlimits.nofile,
+            Some(RLimit { soft: 1024, hard: 4096 })
+        );
+        assert_eq!(script.rlimits.nproc, Some(RLimit { soft: 64, hard: 64 }));
+        assert_eq!(script.rlimits.core, Some(RLimit { soft: 0, hard: 0 }));
+        assert_eq!(
+            script.rlimits.r#as,
+            Some(RLimit { soft: u64::MAX, hard: u64::MAX })
+        );
     }
 }

@@ -44,9 +44,19 @@ use eyre::{
     Result,
 };
 use nix::{
-    sys::signal::{
-        SigSet,
-        SigmaskHow,
+    sys::{
+        resource::{
+            setrlimit,
+            Resource,
+        },
+        signal::{
+            SigSet,
+            SigmaskHow,
+        },
+        stat::{
+            umask as set_umask,
+            Mode,
+        },
     },
     unistd::{
         Group,
@@ -55,6 +65,7 @@ use nix::{
     },
 };
 use rinit_service::types::{
+    ResourceLimits,
     Script,
     ScriptEnvironment,
     ScriptPrefix,
@@ -63,6 +74,20 @@ use tokio::process::Command;
 use tracing::warn;
 
 use crate::supervision::SupervisedChild;
+
+fn apply_rlimits(rlimits: &ResourceLimits) -> std::io::Result<()> {
+    for (resource, limit) in [
+        (Resource::RLIMIT_NOFILE, rlimits.nofile),
+        (Resource::RLIMIT_NPROC, rlimits.nproc),
+        (Resource::RLIMIT_CORE, rlimits.core),
+        (Resource::RLIMIT_AS, rlimits.r#as),
+    ] {
+        if let Some(limit) = limit {
+            setrlimit(resource, limit.soft, limit.hard)?;
+        }
+    }
+    Ok(())
+}
 
 pub async fn exec_script(
     script: &Script,
@@ -142,10 +167,17 @@ pub async fn exec_script(
                 .as_raw(),
         );
     }
+    if let Some(working_directory) = &script.working_directory {
+        cmd.current_dir(working_directory);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let listen_fds_owned: Vec<RawFd> = listen_fds.to_vec();
+    let script_umask = script.umask;
+    let nice = script.nice;
+    let oom_score_adjust = script.oom_score_adjust;
+    let rlimits = script.rlimits;
     unsafe {
         cmd.pre_exec(move || -> Result<(), std::io::Error> {
             let mask = SigSet::empty();
@@ -155,6 +187,20 @@ pub async fn exec_script(
             // create a new process group
             if let Err(err) = nix::unistd::setpgid(Pid::from_raw(0), Pid::from_raw(0)) {
                 warn!("failed to create new process group: {:#?}", err);
+            }
+            if let Some(mask) = script_umask {
+                set_umask(Mode::from_bits_truncate(mask));
+            }
+            apply_rlimits(&rlimits)?;
+            if let Some(nice) = nice {
+                // PRIO_PROCESS with pid 0 targets the calling (post-fork,
+                // pre-exec) process; setpriority is a plain syscall wrapper.
+                if libc::setpriority(libc::PRIO_PROCESS, 0, nice) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if let Some(oom_score_adjust) = oom_score_adjust {
+                std::fs::write("/proc/self/oom_score_adj", oom_score_adjust.to_string())?;
             }
             // Place the pre-opened listen sockets at fd 3, 4, ... as
             // required by the systemd socket-passing protocol.
@@ -198,7 +244,10 @@ mod test {
         net::UnixDatagram,
     };
 
-    use rinit_service::types::ScriptPrefix;
+    use rinit_service::types::{
+        RLimit,
+        ScriptPrefix,
+    };
 
     use super::*;
 
@@ -287,5 +336,54 @@ mod test {
             String::from_utf8(output.stdout).unwrap().trim(),
             "an arg with spaces second"
         );
+    }
+
+    #[tokio::test]
+    async fn test_working_directory_umask_nice() {
+        let mut script = Script::new(
+            ScriptPrefix::Sh,
+            "echo \"CWD=$(pwd) UMASK=$(umask)\"; cat /proc/self/stat".to_string(),
+        );
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        script.working_directory = Some(dir.to_string_lossy().to_string());
+        script.umask = Some(0o027);
+        script.nice = Some(5);
+
+        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+
+        let first_line = lines.next().unwrap();
+        assert!(first_line.contains(&format!("CWD={}", dir.display())));
+        assert!(first_line.contains("027"), "unexpected umask output: {first_line}");
+
+        // /proc/[pid]/stat's 2nd field (comm) can itself contain spaces and
+        // parens, so split after the last ')' before indexing the rest.
+        let stat_line = lines.next().unwrap();
+        let fields: Vec<&str> = stat_line.rsplit_once(')').unwrap().1.split_whitespace().collect();
+        let nice_value: i32 = fields[16].parse().unwrap();
+        assert_eq!(nice_value, 5);
+    }
+
+    #[tokio::test]
+    async fn test_oom_score_adjust_and_rlimit_nofile() {
+        let mut script = Script::new(
+            ScriptPrefix::Sh,
+            "cat /proc/self/oom_score_adj; ulimit -n".to_string(),
+        );
+        script.oom_score_adjust = Some(300);
+        script.rlimits.nofile = Some(RLimit { soft: 1024, hard: 2048 });
+
+        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next().unwrap().trim(), "300");
+        assert_eq!(lines.next().unwrap().trim(), "1024");
     }
 }
