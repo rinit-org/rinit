@@ -21,7 +21,10 @@ use tokio::{
     },
     task,
 };
-use tracing::info;
+use tracing::{
+    info,
+    warn,
+};
 
 use crate::{
     live_service::LiveService,
@@ -170,7 +173,9 @@ impl RequestHandler {
                 graph.start_service(live_service).await?;
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
-                Reply::Success(state.await == IdleServiceState::Up)
+                let up = state.await == IdleServiceState::Up;
+                self.apply_pending_updates().await;
+                Reply::Success(up)
             }
             Request::StopService { service, runlevel } => {
                 graph.check_runlevel(&service, runlevel)?;
@@ -178,7 +183,9 @@ impl RequestHandler {
                 graph.stop_service(live_service).await?;
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
-                Reply::Success(state.await == IdleServiceState::Down)
+                let down = state.await == IdleServiceState::Down;
+                self.apply_pending_updates().await;
+                Reply::Success(down)
             }
             Request::RestartService { service, runlevel } => {
                 graph.check_runlevel(&service, runlevel)?;
@@ -188,6 +195,9 @@ impl RequestHandler {
                 let down = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
                 down.await;
+                // A restart is exactly when a pending replacement from a
+                // graph reload should take effect
+                self.apply_pending_updates().await;
                 let graph = self.graph.read().await;
                 let live_service = graph.get_service(&service)?;
                 graph.start_service(live_service).await?;
@@ -197,10 +207,14 @@ impl RequestHandler {
             }
             Request::StartAllServices(runlevel) => {
                 graph.start_all_services(runlevel).await;
+                drop(graph);
+                self.apply_pending_updates().await;
                 Reply::Empty
             }
             Request::StopAllServices(runlevel) => {
                 graph.stop_all_services(runlevel).await;
+                drop(graph);
+                self.apply_pending_updates().await;
                 Reply::Empty
             }
             Request::ReloadGraph => {
@@ -222,6 +236,36 @@ impl RequestHandler {
                 Reply::Empty
             }
         })
+    }
+
+    /// Apply removals/replacements recorded by a graph reload to services
+    /// that have since reached the Down state.
+    ///
+    /// Longruns trigger this bookkeeping through their ServiceIsUp message;
+    /// oneshots, bundles and virtual services update their state in-process
+    /// without going through IPC, so this sweep runs after every request
+    /// that may have brought services down.
+    async fn apply_pending_updates(&self) {
+        let graph = self.graph.read().await;
+        let marked: Vec<String> = graph
+            .live_services
+            .iter()
+            .filter(|(_, live_service)| {
+                *live_service.state.borrow() == ServiceState::Idle(IdleServiceState::Down)
+                    && (live_service.remove || live_service.new.is_some())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        drop(graph);
+        if marked.is_empty() {
+            return;
+        }
+        let mut graph = self.graph.write().await;
+        for name in marked {
+            if let Err(err) = graph.update_service(&name) {
+                warn!("unable to update service {name}: {err}");
+            }
+        }
     }
 
     fn trigger_shutdown(

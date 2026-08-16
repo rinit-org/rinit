@@ -40,6 +40,7 @@ use tokio::task;
 use tokio_stream::StreamExt;
 use tracing::{
     error,
+    info,
     trace,
     warn,
 };
@@ -47,8 +48,9 @@ use tracing::{
 use crate::{
     live_service::LiveService,
     supervision::{
+        run_short_lived_script,
+        signal_wait_fun,
         supervise_long_lived_process,
-        supervise_short_lived_process,
     },
 };
 
@@ -238,7 +240,32 @@ impl LiveServiceGraph {
                 trace!("supervision for {} started", live_service.node.name());
             }
             Service::Oneshot(oneshot) => {
-                let _ = supervise_short_lived_process(oneshot, "start").await;
+                // The script runs in-process: update the state directly
+                // instead of doing an IPC round-trip to ourselves, which
+                // would depend on another request being served while the
+                // caller might hold the graph lock
+                let success = match run_short_lived_script(
+                    &oneshot.name,
+                    &oneshot.start,
+                    &oneshot.environment,
+                    signal_wait_fun(),
+                )
+                .await
+                {
+                    Ok(success) => success,
+                    Err(err) => {
+                        error!("error running start script of {}: {err}", oneshot.name);
+                        false
+                    }
+                };
+                let state = if success {
+                    IdleServiceState::Up
+                } else {
+                    IdleServiceState::Down
+                };
+                info!("Service {} is {state}", oneshot.name);
+                live_service.update_state(ServiceState::Idle(state));
+                live_service.tx.send(state).ok();
             }
             Service::Bundle(_) => {
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
@@ -301,9 +328,28 @@ impl LiveServiceGraph {
         ));
         match &live_service.node.service {
             Service::Oneshot(oneshot) => {
-                if let Err(err) = supervise_short_lived_process(oneshot, "stop").await {
-                    error!("error in stop supervisor for {}: {err}", live_service.node.name());
+                if let Some(stop_script) = &oneshot.stop {
+                    match run_short_lived_script(
+                        &oneshot.name,
+                        stop_script,
+                        &oneshot.environment,
+                        signal_wait_fun(),
+                    )
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            warn!("stop script of {} failed", oneshot.name);
+                        }
+                        Err(err) => {
+                            error!("error running stop script of {}: {err}", oneshot.name);
+                        }
+                    }
                 }
+                // Whatever the stop script did, the service is down now
+                info!("Service {} is down", oneshot.name);
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
+                live_service.tx.send(IdleServiceState::Down).ok();
             }
             Service::Longrun(_) => {
                 if let Some(stop_tx) = live_service.stop_tx.borrow_mut().take() {
