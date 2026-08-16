@@ -150,34 +150,43 @@ impl EnableCommand {
                 if let Err(err) = res {
                     if self.stop_at_errors {
                         bail!(err);
-                    } else {
-                        eprintln!("{err}");
-                        success = false;
                     }
+                    eprintln!("{err}");
+                    success = false;
+                    // The service was not added; don't save the graph and
+                    // don't announce or start it
+                    continue;
                 }
-                // Always save the graph. We save after each service, so that in case of any
-                // error, we have already it saved to disk and we can exit this function
+                // Save after each service, so that in case of any error we
+                // have already persisted the ones enabled so far
                 graph
-                .save(&graph_file)
-                .context("unable to save the dependency graph")?;
+                    .save(&graph_file)
+                    .context("unable to save the dependency graph")?;
                 println!("Service {service} has been enabled");
                 if let Some(conn) = &mut conn {
                     let request = Request::ReloadGraph;
                     conn.send_request(request).await??;
 
                     if self.start {
-                        let res = start_service(conn, &service, self.runlevel)
+                        match start_service(conn, &service, self.runlevel)
                             .await
-                            .with_context(|| format!("Could not start service {service}"));
-                        if let Err(err) = res {
-                            if self.stop_at_errors {
-                                eprintln!("{err}");
-                            } else {
+                            .with_context(|| format!("Could not start service {service}"))
+                        {
+                            Ok(true) => println!("Service {service} started successfully."),
+                            Ok(false) => {
+                                if self.stop_at_errors {
+                                    bail!("Service {service} failed to start.");
+                                }
                                 println!("Service {service} failed to start.");
                                 success = false;
                             }
-                        } else {
-                            println!("Service {service} started successfully.");
+                            Err(err) => {
+                                if self.stop_at_errors {
+                                    bail!(err);
+                                }
+                                eprintln!("{err}");
+                                success = false;
+                            }
                         }
                     }
                 }
