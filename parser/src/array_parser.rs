@@ -44,21 +44,22 @@ impl ArrayParser {
         &mut self,
         line: &str,
     ) -> Result<bool, ArrayParserError> {
-        let eq_token_index = line.find('=');
-        if eq_token_index.is_none() {
+        let Some(eq_token_index) = line.find('=') else {
             // this is an error, but let the key_value parser throws
             return Ok(false);
-        }
-        let eq_token_index = eq_token_index.unwrap();
+        };
 
-        let bracket_token_index = line.find('[');
-        if bracket_token_index.is_none() {
+        // Only a '[' coming after the '=' can open an array; searching the
+        // whole line would panic below on inputs like "a[b] = c"
+        let Some(bracket_token_index) = line[eq_token_index..]
+            .find('[')
+            .map(|index| eq_token_index + index)
+        else {
             // this line does not contain an array
             return Ok(false);
-        }
-        let bracket_token_index = bracket_token_index.unwrap();
+        };
 
-        if line[eq_token_index..bracket_token_index].trim() == "" {
+        if !line[eq_token_index + 1..bracket_token_index].trim().is_empty() {
             // there are characters between '=' and '[', so this is not an array
             return Ok(false);
         }
@@ -103,13 +104,15 @@ impl ArrayParser {
         Ok(())
     }
 
-    pub fn get_values(mut self) -> Result<Vec<String>, ArrayParserError> {
-        self.values.sort_unstable();
+    pub fn get_values(self) -> Result<Vec<String>, ArrayParserError> {
+        // Detect duplicates without sorting: the values keep the order they
+        // have in the service file
+        let mut seen = std::collections::HashSet::new();
         let dups: Vec<String> = self
             .values
-            .windows(2)
-            .filter(|w| w[0] == w[1])
-            .map(|w| w[1].clone())
+            .iter()
+            .filter(|value| !seen.insert(value.as_str()))
+            .cloned()
             .collect();
         ensure!(
             dups.is_empty(),
@@ -182,6 +185,44 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn values_keep_file_order() {
+        let mut parser = ArrayParser::new();
+        parser.start_parsing("key = [ zeta alpha mid ]").unwrap();
+        assert_eq!(
+            parser.get_values().unwrap(),
+            vec![
+                "zeta".to_string(),
+                "alpha".to_string(),
+                "mid".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicated_values_error() {
+        let mut parser = ArrayParser::new();
+        parser.start_parsing("key = [ a b a ]").unwrap();
+        assert_eq!(
+            parser.get_values(),
+            Err(ArrayParserError::DuplicatedValuesFound {
+                values: vec!["a".to_string()]
+            })
+        );
+    }
+
+    #[test]
+    fn bracket_before_equals_is_not_an_array() {
+        let mut parser = ArrayParser::new();
+        assert_eq!(parser.start_parsing("a[b] = c"), Ok(false));
+    }
+
+    #[test]
+    fn value_before_bracket_is_not_an_array() {
+        let mut parser = ArrayParser::new();
+        assert_eq!(parser.start_parsing("key = foo [ bar ]"), Ok(false));
     }
 
     #[test]

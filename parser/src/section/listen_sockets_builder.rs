@@ -87,14 +87,14 @@ mod test {
                 .is_empty()
         );
 
-        // ArrayParser sorts array values alphabetically, so "/run/app.sock"
-        // (starting with '/') sorts before "8080".
+        // Sockets keep the order they are declared in, which is the order
+        // their fds are passed to the service
         let sockets = builder.sockets.unwrap();
         assert_eq!(sockets.len(), 3);
         assert_eq!(sockets[0].kind, SocketKind::Stream);
-        assert_eq!(sockets[0].address, "/run/app.sock");
+        assert_eq!(sockets[0].address, "8080");
         assert_eq!(sockets[1].kind, SocketKind::Stream);
-        assert_eq!(sockets[1].address, "8080");
+        assert_eq!(sockets[1].address, "/run/app.sock");
         assert_eq!(sockets[2].kind, SocketKind::Datagram);
         assert_eq!(sockets[2].address, "/run/app-dgram.sock");
     }
