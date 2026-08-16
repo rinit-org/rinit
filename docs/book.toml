@@ -1,0 +1,10 @@
+[book]
+title = "rinit"
+description = "Documentation for rinit, a next generation init and service manager for Linux"
+authors = ["Danilo Spinella <oss@danyspin97.org>"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/rinit-org/rinit"
+edit-url-template = "https://github.com/rinit-org/rinit/edit/main/docs/{path}"

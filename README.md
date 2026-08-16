@@ -29,12 +29,12 @@ This project was initially written in C++ and called [tt](https://github.com/dan
 
 ### Build
 
-_rinit_ only requires the nightly rust compiler to build, it has no dependency.
+_rinit_ builds with the stable Rust toolchain and has no other dependency.
 
 To build the project:
 
 ```bash
-$ cargo build --release
+$ cargo build --workspace --release
 ```
 
 ### Install
@@ -49,6 +49,7 @@ It can be easily installed via *rinstall*. Follow usage instructions in rinstall
 _rinit_ requires services files to know what should run and how. These services can be provided
 by your distribution, a project developer or a third party. _rinit_ provides a set of
 services available and always up-to-date [here](https://github.com/rinit-org/rinit-services).
+See the [documentation](docs/src/service-files/README.md) for the service file grammar.
 
 ## Usage
 
@@ -78,11 +79,11 @@ To disable a service, run the following command:
 $ rctl disable <service>
 ```
 
-The service will continue running even after it has been disabled. To stop a service after
-disabling it, add the `--stop` option:
+The service will continue running even after it has been disabled. To also stop it, run
+`rctl stop` separately:
 
 ```bash
-$ rctl disable --stop <service>
+$ rctl disable <service> && rctl stop <service>
 ```
 
 ### Start a service
