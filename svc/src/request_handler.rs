@@ -130,7 +130,7 @@ impl RequestHandler {
                 }
                 Reply::Empty
             }
-            Request::ServicesStatus() => Reply::ServicesStates(Self::services_states(&graph)),
+            Request::ServicesStatus => Reply::ServicesStates(Self::services_states(&graph)),
             Request::ServiceStatus(service) => {
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
@@ -280,7 +280,7 @@ impl RequestHandler {
                 graph.update_service_state(&name, new_state)?;
                 Reply::Empty
             }
-            Request::ServicesStatus() => Reply::ServicesStates(Self::services_states(&graph)),
+            Request::ServicesStatus => Reply::ServicesStates(Self::services_states(&graph)),
             _ => {
                 return Err(RequestError::SystemError {
                     err: "request not available during shutdown".to_string(),

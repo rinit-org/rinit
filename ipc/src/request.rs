@@ -7,7 +7,7 @@ use serde::{
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Request {
     ServiceIsUp(String, bool),
-    ServicesStatus(),
+    ServicesStatus,
     ServiceStatus(String),
     StartService { service: String, runlevel: RunLevel },
     StopService { service: String, runlevel: RunLevel },
