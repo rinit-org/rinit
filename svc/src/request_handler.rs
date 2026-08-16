@@ -22,6 +22,7 @@ use tokio::{
     task,
 };
 use tracing::{
+    error,
     info,
     warn,
 };
@@ -206,7 +207,13 @@ impl RequestHandler {
                 Reply::Success(state.await == IdleServiceState::Up)
             }
             Request::StartAllServices(runlevel) => {
-                graph.start_all_services(runlevel).await;
+                // Startup failures don't fail the request as a whole, but
+                // they must not vanish either
+                for res in graph.start_all_services(runlevel).await {
+                    if let Err(err) = res {
+                        error!("{err}");
+                    }
+                }
                 drop(graph);
                 self.apply_pending_updates().await;
                 Reply::Empty
