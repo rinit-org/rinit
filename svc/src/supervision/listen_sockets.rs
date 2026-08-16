@@ -15,8 +15,8 @@ use std::{
     },
 };
 
-use anyhow::{
-    Context,
+use eyre::{
+    WrapErr,
     Result,
 };
 use rinit_service::types::{

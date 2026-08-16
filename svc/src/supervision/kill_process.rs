@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use anyhow::{
-    Context,
+use eyre::{
+    WrapErr,
     Result,
 };
 use nix::{

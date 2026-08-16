@@ -38,8 +38,9 @@ fn parse_env_file(path: &str) -> Vec<(String, String)> {
     vars
 }
 
-use anyhow::{
-    Context,
+use eyre::{
+    ContextCompat,
+    WrapErr,
     Result,
 };
 use nix::{

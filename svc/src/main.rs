@@ -13,8 +13,8 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{
-    Context,
+use eyre::{
+    WrapErr,
     Result,
 };
 use flexi_logger::{

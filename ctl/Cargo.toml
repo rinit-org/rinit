@@ -8,7 +8,7 @@ edition = "2021"
 rinit-ipc= { path = "../ipc" }
 rinit-parser = { path = "../parser" }
 rinit-service = { path = "../service" }
-anyhow = "1.0.71"
+eyre = "0.6.12"
 clap = { version = "4.2.7", features = ["derive"] }
 itertools = "0.10.5"
 futures = "0.3.28"

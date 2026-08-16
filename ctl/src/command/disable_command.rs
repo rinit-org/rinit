@@ -1,8 +1,9 @@
 use std::fs;
 
-use anyhow::{
+use eyre::{
+    ContextCompat,
     ensure,
-    Context,
+    WrapErr,
     Result,
 };
 use clap::Parser;

@@ -1,5 +1,5 @@
-use anyhow::{
-    Context,
+use eyre::{
+    WrapErr,
     Result,
 };
 use rinit_ipc::{

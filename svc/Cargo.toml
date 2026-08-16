@@ -7,7 +7,7 @@ edition = "2021"
 [dependencies]
 rinit-service = { path = "../service" }
 rinit-ipc = { path = "../ipc" }
-anyhow = { version = "1.0.71", default_features = false }
+eyre = "0.6.12"
 async-recursion = "1.0.4"
 async-scoped-local = { git = "https://github.com/rinit-org/async-scoped-local", features = [ "use-tokio" ] }
 indexmap = "1.9.3"
