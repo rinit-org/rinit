@@ -43,6 +43,8 @@ pub enum DirsError {
     BaseDirectoriesError { source: xdg::BaseDirectoriesError },
     #[snafu(display("unable to find configuration file {:?}", config_file))]
     DirsFileNotFound { config_file: PathBuf },
+    #[snafu(display("unable to read the directories configuration: {source}"))]
+    ExtractDirsError { source: figment::Error },
 }
 
 type Result<T, E = DirsError> = std::result::Result<T, E>;
@@ -95,7 +97,9 @@ impl Dirs {
             dirs = dirs.merge(providers::Toml::file(opts_dirs_path));
         }
 
-        Ok(dirs.extract().unwrap())
+        // A malformed dirs.conf or RINIT_ env var must surface as an error,
+        // not a panic
+        dirs.extract().context(ExtractDirsSnafu)
     }
 
     /// Get the default directories for the system mode
