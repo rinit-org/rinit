@@ -137,15 +137,17 @@ impl Script {
         }
     }
 
-    /// get the maximum time that this service might take before being
-    /// considered "up"
-    pub fn get_maximum_time(&self) -> u32 {
+    /// get the maximum time in milliseconds that this service might take
+    /// before being considered "up"
+    pub fn get_maximum_time(&self) -> u64 {
         if self.max_deaths == 0 {
             // Zero max_deaths means the script is not retried; no wait time needed
             return 0;
         }
+        // Computed in u64: large timeouts multiplied by max_deaths overflow u32.
         // If it has failed self.max_deaths times, we don't need to wait until it gets
         // killed
-        (self.timeout + self.timeout_kill) * self.max_deaths as u32 - self.timeout_kill
+        (self.timeout as u64 + self.timeout_kill as u64) * self.max_deaths as u64
+            - self.timeout_kill as u64
     }
 }

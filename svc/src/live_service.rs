@@ -65,7 +65,7 @@ impl LiveService {
                         match &self.node.service {
                             Service::Bundle(_) | Service::Virtual(_) => 0,
                             Service::Longrun(longrun) => {
-                                longrun.run.timeout * longrun.run.max_deaths as u32
+                                longrun.run.timeout as u64 * longrun.run.max_deaths as u64
                             }
                             Service::Oneshot(oneshot) => oneshot.start.get_maximum_time(),
                         }
@@ -74,7 +74,7 @@ impl LiveService {
                         match &self.node.service {
                             Service::Bundle(_) | Service::Virtual(_) => 0,
                             Service::Longrun(longrun) => {
-                                longrun.run.timeout_kill
+                                longrun.run.timeout_kill as u64
                                     + if let Some(finish) = &longrun.finish {
                                         finish.get_maximum_time()
                                     } else {
@@ -92,7 +92,7 @@ impl LiveService {
                     }
                 }
             }
-        } as u64)
+        })
     }
 
     /// Wait until we have an idle service state, i.e. non transitioning
