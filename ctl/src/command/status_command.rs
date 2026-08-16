@@ -1,11 +1,5 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-};
-
 use eyre::Result;
 use clap::Parser;
-use futures::stream::StreamExt;
 use itertools::Itertools;
 use rinit_ipc::{
     AsyncConnection,
@@ -71,38 +65,18 @@ impl StatusCommand {
                 }
             }
         } else {
-            let conn = Rc::new(RefCell::new(AsyncConnection::new_host_address().await?));
-            futures::stream::iter(
-                self.services
-                    .into_iter()
-                    .map(|service| (service, conn.clone())),
-            )
-            .filter_map(move |(service, conn)| async move {
-                let request = Request::ServiceStatus(service);
-                match conn.borrow_mut().send_request(request).await {
-                    Ok(res) => {
-                        match res {
-                            Ok(reply) => Some(reply),
-                            Err(err) => {
-                                eprintln!("{err}");
-                                None
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("{err}");
-                        None
-                    }
+            // The requests go over a single connection, so they are
+            // sequential anyway; a plain loop needs no shared connection
+            let mut conn = AsyncConnection::new_host_address().await?;
+            let mut states = Vec::with_capacity(self.services.len());
+            for service in self.services {
+                match conn.send_request(Request::ServiceStatus(service)).await? {
+                    Ok(Reply::ServiceState(service, state)) => states.push((service, state)),
+                    Ok(_) => eprintln!("received an unexpected reply"),
+                    Err(err) => eprintln!("{err}"),
                 }
-            })
-            .map(|reply| {
-                match reply {
-                    Reply::ServiceState(service, state) => (service, state),
-                    _ => unreachable!(),
-                }
-            })
-            .collect()
-            .await
+            }
+            states
         };
         let sorted: Vec<_> = states
             .iter()
@@ -117,7 +91,7 @@ impl StatusCommand {
             .unwrap_or(0)
             .max(4); // at least as wide as "NAME"
 
-        println!("{:<name_width$}  {}", "NAME", "STATUS", name_width = name_width);
+        println!("{:<name_width$}  STATUS", "NAME");
         println!("{}", "-".repeat(name_width + 2 + 8));
 
         for (name, state) in &sorted {

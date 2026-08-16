@@ -124,8 +124,8 @@ impl OneshotBuilder {
     pub fn new(name: String) -> Self {
         Self {
             name,
-            start_builder: ScriptBuilder::new_for_section("start"),
-            stop_builder: ScriptBuilder::new_for_section("stop"),
+            start_builder: ScriptBuilder::new(),
+            stop_builder: ScriptBuilder::new(),
             options_builder: ServiceOptionsBuilder::new(),
             env_builder: ScriptEnvironmentBuilder::new(),
         }
@@ -151,8 +151,8 @@ impl LongrunBuilder {
     pub fn new(name: String) -> Self {
         Self {
             name,
-            run_builder: ScriptBuilder::new_for_section("run"),
-            finish_builder: ScriptBuilder::new_for_section("finish"),
+            run_builder: ScriptBuilder::new(),
+            finish_builder: ScriptBuilder::new(),
             options_builder: ServiceOptionsBuilder::new(),
             env_builder: ScriptEnvironmentBuilder::new(),
             sockets_builder: ListenSocketsBuilder::new(),

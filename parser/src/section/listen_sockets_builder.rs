@@ -53,10 +53,6 @@ impl SectionBuilder for ListenSocketsBuilder {
         );
     }
 
-    fn section_name(&self) -> &'static str {
-        "sockets"
-    }
-
     fn get_fields(&self) -> &'static [&'static str] {
         &[]
     }

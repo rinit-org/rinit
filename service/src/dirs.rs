@@ -44,7 +44,11 @@ pub enum DirsError {
     #[snafu(display("unable to find configuration file {:?}", config_file))]
     DirsFileNotFound { config_file: PathBuf },
     #[snafu(display("unable to read the directories configuration: {source}"))]
-    ExtractDirsError { source: figment::Error },
+    ExtractDirsError {
+        // Boxed: figment::Error is large and would bloat every Result
+        #[snafu(source(from(figment::Error, Box::new)))]
+        source: Box<figment::Error>,
+    },
 }
 
 type Result<T, E = DirsError> = std::result::Result<T, E>;

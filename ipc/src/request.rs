@@ -1,7 +1,4 @@
-use rinit_service::{
-    service_state::ServiceState,
-    types::RunLevel,
-};
+use rinit_service::types::RunLevel;
 use serde::{
     Deserialize,
     Serialize,

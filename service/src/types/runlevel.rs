@@ -46,12 +46,14 @@ impl FromStr for RunLevel {
     }
 }
 
-impl ToString for RunLevel {
-    fn to_string(&self) -> String {
-        match self {
+impl std::fmt::Display for RunLevel {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.write_str(match self {
             RunLevel::Boot => "boot",
             RunLevel::Default => "default",
-        }
-        .to_string()
+        })
     }
 }

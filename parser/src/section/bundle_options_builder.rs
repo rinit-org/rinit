@@ -56,10 +56,6 @@ impl SectionBuilder for BundleOptionsBuilder {
         );
     }
 
-    fn section_name(&self) -> &'static str {
-        "options"
-    }
-
     fn get_fields(&self) -> &'static [&'static str] {
         &[]
     }

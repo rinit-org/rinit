@@ -21,8 +21,6 @@ use super::SectionBuilder;
 pub enum ScriptBuilderError {
     #[snafu(display("no prefix found"))]
     NoPrefixFound,
-    #[snafu(display("{} must be either 'yes' or 'no'", key))]
-    InvalidBoolean { key: String },
     #[snafu(display("failed conversion to integer for key {}", key))]
     InvalidInteger { key: String, source: ParseIntError },
     #[snafu(display("{}", source))]
@@ -34,15 +32,14 @@ pub enum ScriptBuilderError {
 }
 
 pub struct ScriptBuilder {
-    name: &'static str,
     pub script: Option<Result<Script, ScriptBuilderError>>,
 }
 
 type Result<T, E = ScriptBuilderError> = std::result::Result<T, E>;
 
 impl ScriptBuilder {
-    pub fn new_for_section(name: &'static str) -> Self {
-        ScriptBuilder { name, script: None }
+    pub fn new() -> Self {
+        ScriptBuilder { script: None }
     }
 }
 
@@ -125,10 +122,6 @@ impl SectionBuilder for ScriptBuilder {
         );
     }
 
-    fn section_name(&self) -> &'static str {
-        self.name
-    }
-
     fn get_fields(&self) -> &'static [&'static str] {
         &[
             "prefix",
@@ -159,7 +152,7 @@ mod test {
 
     #[test]
     fn parse_script() {
-        let mut builder = ScriptBuilder::new_for_section("start");
+        let mut builder = ScriptBuilder::new();
         assert!(
             builder
                 .parse_until_next_section(&["prefix = bash", "execute = (", "    exit 0", ")",])

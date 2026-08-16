@@ -72,10 +72,6 @@ impl SectionBuilder for ScriptEnvironmentBuilder {
         unreachable!();
     }
 
-    fn section_name(&self) -> &'static str {
-        "config"
-    }
-
     fn get_fields(&self) -> &'static [&'static str] {
         &[]
     }

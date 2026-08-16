@@ -71,7 +71,6 @@ use tokio::{
     task::{
         self,
         spawn_local,
-        JoinError,
     },
 };
 use tracing::{
@@ -371,15 +370,14 @@ async fn main() -> Result<()> {
             match shutdown_kind {
                 Some(ShutdownKind::Reboot) => {
                     info!("Rebooting system.");
-                    if let Err(e) = reboot(RebootMode::RB_AUTOBOOT) {
-                        error!("reboot failed: {e}");
-                    }
+                    // reboot(2) only ever returns on failure
+                    let e = reboot(RebootMode::RB_AUTOBOOT).unwrap_err();
+                    error!("reboot failed: {e}");
                 }
                 Some(ShutdownKind::Poweroff) => {
                     info!("Powering off system.");
-                    if let Err(e) = reboot(RebootMode::RB_POWER_OFF) {
-                        error!("poweroff failed: {e}");
-                    }
+                    let e = reboot(RebootMode::RB_POWER_OFF).unwrap_err();
+                    error!("poweroff failed: {e}");
                 }
                 Some(ShutdownKind::SoftReboot) => {
                     info!("Performing soft reboot.");
@@ -387,9 +385,10 @@ async fn main() -> Result<()> {
                     let args: Vec<std::ffi::CString> = std::env::args()
                         .filter_map(|a| std::ffi::CString::new(a).ok())
                         .collect();
-                    if let Err(e) = nix::unistd::execve(&exe, &args, &[] as &[std::ffi::CString]) {
-                        error!("soft reboot (execve) failed: {e}");
-                    }
+                    // execve only ever returns on failure
+                    let e = nix::unistd::execve(&exe, &args, &[] as &[std::ffi::CString])
+                        .unwrap_err();
+                    error!("soft reboot (execve) failed: {e}");
                 }
                 None => {
                     // Normal signal-triggered exit; just clean up and exit

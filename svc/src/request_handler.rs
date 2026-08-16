@@ -95,7 +95,7 @@ impl RequestHandler {
         Ok(())
     }
 
-    pub async fn handle_request<'a>(
+    pub async fn handle_request(
         &self,
         request: Request,
     ) -> Result<Reply, RequestError> {
@@ -263,7 +263,7 @@ impl RequestHandler {
         }
     }
 
-    pub async fn handle_request_shutdown<'a>(
+    pub async fn handle_request_shutdown(
         &self,
         request: Request,
     ) -> Result<Reply, RequestError> {

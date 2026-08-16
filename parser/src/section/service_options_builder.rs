@@ -76,10 +76,6 @@ impl SectionBuilder for ServiceOptionsBuilder {
         }));
     }
 
-    fn section_name(&self) -> &'static str {
-        "options"
-    }
-
     fn get_fields(&self) -> &'static [&'static str] {
         &[]
     }

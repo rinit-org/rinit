@@ -65,7 +65,6 @@ fn add_field_value<T>(
 }
 
 pub trait SectionBuilder: Any {
-    fn section_name(&self) -> &'static str;
     fn get_fields(&self) -> &'static [&'static str];
     fn get_array_fields(&self) -> &'static [&'static str];
     fn get_code_fields(&self) -> &'static [&'static str];
