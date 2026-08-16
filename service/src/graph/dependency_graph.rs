@@ -18,7 +18,6 @@ use serde::{
 };
 use snafu::{
     ensure,
-    OptionExt,
     ResultExt,
     Snafu,
 };
