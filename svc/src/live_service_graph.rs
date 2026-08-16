@@ -520,50 +520,53 @@ impl LiveServiceGraph {
         // and that is correct. This way we can skip checking dependencies and other
         // requirements, and skip directly to checking service per service.
         // https://github.com/danyspin97/tt/blob/master/src/svc/live_service_graph.cpp
-
-        // We could have inserted the index instead of the boolean, but using
-        // swap_remove means that we invalidate these indexes. swap_remove cost
-        // O(1) and remove O(n) making it worth all the hashmap access
-        let mut services: HashMap<String, (bool, bool)> = HashMap::new();
-        for service in &self.live_services {
-            services.insert(service.0.clone(), (true, false));
+        #[derive(Clone, Copy)]
+        enum Diff {
+            Removed,
+            Added,
+            Updated,
         }
 
-        for service in &dep_graph.nodes {
-            let left = services
-                .get(service.0.as_str())
-                .map(|(left, _)| *left)
-                .unwrap_or(false);
-            services.insert(service.0.clone(), (left, true));
+        let mut services: HashMap<String, Diff> = self
+            .live_services
+            .keys()
+            .map(|name| (name.clone(), Diff::Removed))
+            .collect();
+        for name in dep_graph.nodes.keys() {
+            services
+                .entry(name.clone())
+                .and_modify(|diff| *diff = Diff::Updated)
+                .or_insert(Diff::Added);
         }
 
         // Reserve memory for new services in advance, do not panic on memory allocation
         // fail
-        self.live_services
-            .reserve(services.iter().filter(|(_, (_, right))| *right).count());
-        let mut index = self.live_services.len();
-        for service in services {
-            let name = service.0;
-            match service.1 {
+        self.live_services.reserve(
+            services
+                .values()
+                .filter(|diff| matches!(diff, Diff::Added))
+                .count(),
+        );
+        for (name, diff) in services {
+            match diff {
                 // There is a new service, add it to the graph without starting it
-                (false, true) => {
+                Diff::Added => {
                     let new = LiveService::new(dep_graph.nodes.swap_remove(&name).unwrap());
                     self.live_services.insert(name, new);
-                    index += 1;
                 }
-                // This service is only the live state and not in the new dependency graph
-                // mark it for removal
-                (true, false) => {
+                // This service is only in the live state and not in the new
+                // dependency graph; mark it for removal
+                Diff::Removed => {
                     let state = self.live_services[&name].state();
-                    // If a service is already down, just update it with the new one
+                    // If a service is already down, remove it right away
                     if matches!(state, ServiceState::Idle(IdleServiceState::Down)) {
                         self.live_services.swap_remove(&name);
                     } else {
                         self.live_services[&name].remove = true;
                     }
                 }
-                // This service is in both graph, update it now/later
-                (true, true) => {
+                // This service is in both graphs, update it now/later
+                Diff::Updated => {
                     let new_live_service =
                         LiveService::new(dep_graph.nodes.swap_remove(&name).unwrap());
                     let state = self.live_services[&name].state();
@@ -575,11 +578,10 @@ impl LiveServiceGraph {
                         // Keep the current state
                     } else {
                         // otherwise, mark it for update. It will be updated by
-                        // update_service_state
+                        // apply_pending_updates/update_service
                         self.live_services[&name].new = Some(Box::new(new_live_service));
                     }
                 }
-                (false, false) => unreachable!(),
             }
         }
 
