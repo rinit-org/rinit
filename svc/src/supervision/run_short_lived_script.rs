@@ -82,9 +82,7 @@ where
             ScriptResult::Exited(exit_status) => {
                 // We want the process to exit successfully to consider it "up"
                 if exit_status.success() {
-                    if !tx.is_closed() {
-                        tx.send(()).unwrap();
-                    }
+                    tx.send(()).ok();
                     logger.await??;
                     break true;
                 }
@@ -93,9 +91,7 @@ where
             ScriptResult::SignalReceived => {
                 // Kill the process before exiting
                 kill_process(child, script.down_signal, script.timeout_kill).await?;
-                if !tx.is_closed() {
-                    tx.send(()).unwrap();
-                }
+                tx.send(()).ok();
                 logger.await??;
                 break false;
             }
@@ -106,12 +102,9 @@ where
             }
         }
 
-        if !tx.is_closed() {
-            // Why do we need to close the pipes manually? The process has either exited
-            // or has been killed, the pipes should have been already closed
-            // Add this as workaround
-            tx.send(()).unwrap();
-        }
+        // Ask the logger to stop; it may have already exited on its own when
+        // both pipes closed, so a failed send is fine
+        tx.send(()).ok();
         logger.await??;
 
         time_tried += 1;
