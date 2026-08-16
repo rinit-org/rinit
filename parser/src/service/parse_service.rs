@@ -65,11 +65,23 @@ pub fn parse_service(path: &Path) -> Result<Service> {
         };
     }
 
-    read_key_value!("name", name, NameNotFoundSnafu, lines[0]);
+    // A missing line reads as an empty one, failing the key lookup below
+    // instead of panicking on the index
+    read_key_value!(
+        "name",
+        name,
+        NameNotFoundSnafu,
+        lines.first().copied().unwrap_or("")
+    );
     // Otherwise we can't borrow line as mutable again
     let name = name.to_owned();
 
-    read_key_value!("type", service_type, TypeNotFoundSnafu, lines[1]);
+    read_key_value!(
+        "type",
+        service_type,
+        TypeNotFoundSnafu,
+        lines.get(1).copied().unwrap_or("")
+    );
     match service_type {
         "bundle" => {
             let mut builder = BundleBuilder::new(name);
@@ -129,6 +141,30 @@ mod test {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn parse_empty_file_errors() {
+        let path = std::env::temp_dir().join(format!(
+            "rinit-test-parse-empty-{:?}",
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, "").unwrap();
+        let res = parse_service(&path);
+        std::fs::remove_file(&path).ok();
+        assert!(matches!(res, Err(ParseServiceError::NameNotFound { .. })));
+    }
+
+    #[test]
+    fn parse_name_only_file_errors() {
+        let path = std::env::temp_dir().join(format!(
+            "rinit-test-parse-name-only-{:?}",
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, "name = foo\n").unwrap();
+        let res = parse_service(&path);
+        std::fs::remove_file(&path).ok();
+        assert!(matches!(res, Err(ParseServiceError::TypeNotFound { .. })));
+    }
 
     #[test]
     fn parse_bundle() -> Result<(), ParseServiceError> {
