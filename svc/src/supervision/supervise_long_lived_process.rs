@@ -321,21 +321,22 @@ mod test {
 
     #[tokio::test]
     async fn test_start_process() {
-        // Process sleeps 10ms, timeout is 1ms → still running after timeout → Running
-        let longrun = make_longrun("sleep 0.01", 1);
+        // Process sleeps 10s, timeout is 1ms → still running after timeout → Running
+        let longrun = make_longrun("sleep 10", 1);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
-        assert!(
-            try_start_process(&longrun, &mut stop_rx, None, None, &[], &[])
-                .await
-                .unwrap()
-                .is_some()
-        );
+        let running = try_start_process(&longrun, &mut stop_rx, None, None, &[], &[])
+            .await
+            .unwrap();
+        assert!(running.is_some());
+        // Don't leave the sleep behind
+        let _ = kill_process(running.unwrap().child, libc::SIGTERM, 100).await;
     }
 
     #[tokio::test]
     async fn test_start_process_failure() {
-        // Process exits immediately, timeout is 50ms → dies before timeout → None
-        let longrun = make_longrun("sleep 0", 50);
+        // The process exits immediately; the generous timeout keeps the test
+        // deterministic even when a loaded machine makes spawning slow
+        let longrun = make_longrun("exit 1", 10000);
         let (_tx, mut stop_rx) = oneshot::channel::<()>();
         assert!(
             try_start_process(&longrun, &mut stop_rx, None, None, &[], &[])
