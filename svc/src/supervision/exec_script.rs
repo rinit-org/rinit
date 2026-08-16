@@ -78,10 +78,10 @@ pub async fn exec_script(
         match &script.prefix {
             ScriptPrefix::Bash => ("bash".to_string(), vec!["-c".to_string(), script.execute.clone()]),
             ScriptPrefix::Path => {
-                // TODO: Use a proper splitting function
-                let mut split = script.execute.split_whitespace();
-                let exe = split.next().unwrap_or("").to_string();
-                (exe, split.map(String::from).collect())
+                let mut parts = shell_words::split(&script.execute)
+                    .with_context(|| format!("invalid arguments in `{}`", script.execute))?;
+                let exe = if parts.is_empty() { String::new() } else { parts.remove(0) };
+                (exe, parts)
             }
             ScriptPrefix::Sh => ("sh".to_string(), vec!["-c".to_string(), script.execute.clone()]),
         }
@@ -109,15 +109,15 @@ pub async fn exec_script(
                 )
             }
             ScriptPrefix::Path => {
-                // TODO: Use a proper splitting function
-                let mut split = script.execute.split_whitespace();
-                let target = split.next().unwrap_or("").to_string();
+                let mut parts = shell_words::split(&script.execute)
+                    .with_context(|| format!("invalid arguments in `{}`", script.execute))?;
+                let target = if parts.is_empty() { String::new() } else { parts.remove(0) };
                 let mut args = vec![
                     "-c".to_string(),
                     "export LISTEN_PID=$$; exec \"$0\" \"$@\"".to_string(),
                     target,
                 ];
-                args.extend(split.map(String::from));
+                args.extend(parts);
                 ("sh".to_string(), args)
             }
         }
@@ -211,8 +211,8 @@ mod test {
         parent_end.send(b"hello").unwrap();
 
         let body = "echo \"PID=$LISTEN_PID FDS=$LISTEN_FDS ACTUAL=$$\"; head -c 5 <&3";
-        // ScriptPrefix::Path splits `execute` on whitespace with no quoting
-        // support, so a script body containing spaces has to live in a file.
+        // ScriptPrefix::Path has no shell to interpret the body (redirections,
+        // `;`, `$$`, ...), so it has to live in a file that gets `sh`'d.
         let mut script_file = None;
         let execute = match prefix {
             ScriptPrefix::Bash | ScriptPrefix::Sh => body.to_string(),
@@ -270,5 +270,22 @@ mod test {
     #[tokio::test]
     async fn test_listen_fds_path() {
         check_listen_fds(ScriptPrefix::Path).await;
+    }
+
+    #[tokio::test]
+    async fn test_path_prefix_quoted_args() {
+        // `echo` is resolved via PATH by `Command`, same as e.g. "sh".
+        let script = Script::new(
+            ScriptPrefix::Path,
+            r#"echo "an arg with spaces" second"#.to_string(),
+        );
+        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            "an arg with spaces second"
+        );
     }
 }
