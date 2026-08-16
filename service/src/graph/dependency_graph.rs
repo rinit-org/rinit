@@ -35,7 +35,7 @@ pub enum DependencyGraphError {
     ServiceAlreadyEnabled { service: String },
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DependencyGraph {
     pub enabled_services: HashSet<usize>,
     pub nodes: IndexMap<String, Node>,
@@ -82,43 +82,49 @@ impl DependencyGraph {
             Ok(())
         })?;
 
+        // Work on a scratch copy so that a failed validation (missing
+        // dependency, runlevel mismatch, cycle) leaves the graph untouched;
+        // some checks can only run after the new nodes are in place.
+        let mut new = self.clone();
+
         // Split the services into two different vectors
         // One that contains services that the graph doesn't have
         // The other contains services that are already inserted in the graph
         // This way we can optimize the addition of services
         let (new_services, existing_services) = services
             .into_iter()
-            .partition(|service| !self.nodes.contains_key(service.name()));
+            .partition(|service| !new.nodes.contains_key(service.name()));
 
-        let index = self.nodes.len();
-        self.add_nodes(new_services);
-        let starting_index = if self.replace_existing_nodes(existing_services) {
+        let index = new.nodes.len();
+        new.add_nodes(new_services);
+        let starting_index = if new.replace_existing_nodes(existing_services) {
             0
         } else {
             index
         };
 
-        self.check_dependencies(starting_index)?;
+        new.check_dependencies(starting_index)?;
 
         // Populate dependents for every newly added node's dependencies, not just the
         // ones named directly in services_to_enable. A service pulled in only
         // transitively (e.g. a dependency of a dependency) otherwise never gets a
         // dependents back-edge, so nothing can wait on it during shutdown.
-        self.populate_dependents(&(index..self.nodes.len()).collect::<Vec<_>>());
+        new.populate_dependents(&(index..new.nodes.len()).collect::<Vec<_>>());
 
         // Update enabled services set
         services_to_enable.iter().for_each(|service| {
-            let index = self.nodes.get_index_of(service).unwrap();
-            self.enabled_services.insert(index);
+            let index = new.nodes.get_index_of(service).unwrap();
+            new.enabled_services.insert(index);
         });
 
-        self.check_cycles(
+        new.check_cycles(
             services_to_enable
                 .iter()
-                .map(|name| self.nodes.get_index_of(name).unwrap())
+                .map(|name| new.nodes.get_index_of(name).unwrap())
                 .collect(),
         )?;
 
+        *self = new;
         Ok(())
     }
 
@@ -534,6 +540,40 @@ mod test {
             options: ServiceOptions::new(),
             environment: ScriptEnvironment::new(),
         })
+    }
+
+    #[test]
+    fn failed_add_services_leaves_graph_untouched() {
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![create_new_service("foo", ServiceOptions::new())],
+            )
+            .unwrap();
+
+        // A cycle is only detected after the nodes have been merged in;
+        // the failure must not leave the new nodes behind
+        let res = graph.add_services(
+            vec!["a".to_string()],
+            vec![
+                create_new_service("a", {
+                    let mut options = ServiceOptions::new();
+                    options.dependencies = vec!["b".to_string()];
+                    options
+                }),
+                create_new_service("b", {
+                    let mut options = ServiceOptions::new();
+                    options.dependencies = vec!["a".to_string()];
+                    options
+                }),
+            ],
+        );
+        assert_eq!(res, Err(DependencyGraphError::CycleFoundError));
+
+        assert_eq!(graph.nodes.len(), 1);
+        assert!(graph.nodes.get("foo").is_some());
+        assert_eq!(graph.enabled_services.len(), 1);
     }
 
     #[test]

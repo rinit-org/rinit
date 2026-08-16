@@ -13,7 +13,7 @@ use crate::types::{
     Service,
 };
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     #[serde(flatten)]
     pub service: Service,
