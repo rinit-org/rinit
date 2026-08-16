@@ -1,7 +1,3 @@
-use futures::{
-    prelude::*,
-    stream::StreamExt,
-};
 use remoc::rch;
 use rinit_ipc::{
     request_error::RequestError,
@@ -27,13 +23,7 @@ use tracing::{
     warn,
 };
 
-use crate::{
-    live_service::LiveService,
-    live_service_graph::{
-        LiveGraphError,
-        LiveServiceGraph,
-    },
-};
+use crate::live_service_graph::LiveServiceGraph;
 
 type ConnectionError = ConnectionErrorGeneric<Result<Reply, RequestError>>;
 
@@ -140,29 +130,7 @@ impl RequestHandler {
                 }
                 Reply::Empty
             }
-            Request::ServicesStatus() => {
-                let services: Vec<Result<&LiveService, LiveGraphError>> = graph
-                    .live_services
-                    .iter()
-                    .map(|(_, live_service)| live_service)
-                    .map(Result::Ok)
-                    .collect();
-                let states = stream::iter(services)
-                    .then(move |res| async move {
-                        match res {
-                            Ok(live_service) => {
-                                Ok((
-                                    live_service.node.name().to_owned(),
-                                    live_service.state(),
-                                ))
-                            }
-                            Err(err) => Err(err),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .await;
-                Reply::ServicesStates(states.into_iter().collect::<Result<Vec<_>, _>>()?)
-            }
+            Request::ServicesStatus() => Reply::ServicesStates(Self::services_states(&graph)),
             Request::ServiceStatus(service) => {
                 let state = graph.get_service(&service)?.wait_idle_state();
                 drop(graph);
@@ -245,6 +213,15 @@ impl RequestHandler {
         })
     }
 
+    /// Snapshot the name and state of every live service.
+    fn services_states(graph: &LiveServiceGraph) -> Vec<(String, ServiceState)> {
+        graph
+            .live_services
+            .iter()
+            .map(|(name, live_service)| (name.clone(), live_service.state()))
+            .collect()
+    }
+
     /// Apply removals/replacements recorded by a graph reload to services
     /// that have since reached the Down state.
     ///
@@ -303,29 +280,7 @@ impl RequestHandler {
                 graph.update_service_state(&name, new_state)?;
                 Reply::Empty
             }
-            Request::ServicesStatus() => {
-                let services: Vec<Result<&LiveService, LiveGraphError>> = graph
-                    .live_services
-                    .iter()
-                    .map(|(_, live_service)| live_service)
-                    .map(Result::Ok)
-                    .collect();
-                let states = stream::iter(services)
-                    .then(move |res| async move {
-                        match res {
-                            Ok(live_service) => {
-                                Ok((
-                                    live_service.node.name().to_owned(),
-                                    live_service.state(),
-                                ))
-                            }
-                            Err(err) => Err(err),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .await;
-                Reply::ServicesStates(states.into_iter().collect::<Result<Vec<_>, _>>()?)
-            }
+            Request::ServicesStatus() => Reply::ServicesStates(Self::services_states(&graph)),
             _ => {
                 return Err(RequestError::SystemError {
                     err: "request not available during shutdown".to_string(),
