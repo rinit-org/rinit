@@ -59,11 +59,10 @@ use rinit_service::types::{
     ScriptEnvironment,
     ScriptPrefix,
 };
-use tokio::process::{
-    Child,
-    Command,
-};
+use tokio::process::Command;
 use tracing::warn;
+
+use crate::supervision::SupervisedChild;
 
 pub async fn exec_script(
     script: &Script,
@@ -71,7 +70,7 @@ pub async fn exec_script(
     extra_env: &[(&str, &str)],
     listen_fds: &[RawFd],
     listen_names: &[String],
-) -> Result<Child> {
+) -> Result<SupervisedChild> {
     // The fd numbering used by the systemd socket-passing protocol.
     const SD_LISTEN_FDS_START: i32 = 3;
 
@@ -188,7 +187,8 @@ pub async fn exec_script(
     cmd.envs(merged_env);
     let child = cmd.spawn().context("unable to spawn script")?;
 
-    Ok(child)
+    // Register the pid so the PID 1 zombie reaper leaves it for Child::wait
+    Ok(SupervisedChild::new(child))
 }
 
 #[cfg(test)]

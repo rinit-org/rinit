@@ -16,6 +16,11 @@ mod run_short_lived_script;
 pub use run_short_lived_script::run_short_lived_script;
 mod signal_wait;
 pub use signal_wait::signal_wait;
+mod supervised_child;
+pub use supervised_child::{
+    is_supervised_pid,
+    SupervisedChild,
+};
 mod supervise_long_lived_process;
 pub use supervise_long_lived_process::supervise_long_lived_process;
 mod supervise_short_lived_process;

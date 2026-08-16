@@ -11,14 +11,13 @@ use nix::{
     },
     unistd::Pid,
 };
-use tokio::{
-    process::Child,
-    time::timeout,
-};
+use tokio::time::timeout;
 use tracing::warn;
 
+use crate::supervision::SupervisedChild;
+
 pub async fn kill_process(
-    mut child: Child,
+    mut child: SupervisedChild,
     down_signal: i32,
     timeout_kill: u32,
 ) -> Result<()> {

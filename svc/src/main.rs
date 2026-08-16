@@ -38,7 +38,9 @@ use nix::{
         },
         signal::Signal,
         wait::{
+            waitid,
             waitpid,
+            Id,
             WaitPidFlag,
             WaitStatus,
         },
@@ -118,15 +120,36 @@ fn parse_args() -> Result<Args, lexopt::Error> {
     Ok(Args { config, verbosity })
 }
 
-/// Reap all zombie children, called from the SIGCHLD handler.
+/// Reap zombie children, called from the SIGCHLD handler.
 ///
 /// Uses WNOHANG so it never blocks. Only relevant when running as PID 1 since
 /// the kernel reparents all orphaned processes to PID 1.
+///
+/// Supervised service processes must NOT be reaped here: tokio's
+/// `Child::wait` concurrently calls waitpid on them, and stealing their exit
+/// status would make the supervisor fail with ECHILD and lose the status.
+/// Zombies are therefore peeked at with WNOWAIT first and only reaped when
+/// they aren't supervised.
 fn reap_zombies() {
     loop {
-        match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
+        match waitid(
+            Id::All,
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+        ) {
             Ok(WaitStatus::StillAlive) | Err(_) => break,
-            Ok(_) => continue,
+            Ok(status) => {
+                let Some(pid) = status.pid() else {
+                    break;
+                };
+                if supervision::is_supervised_pid(pid.as_raw()) {
+                    // Leave it for the supervisor's Child::wait. waitid
+                    // returns an arbitrary zombie, so we can't look past
+                    // this one; anything queued behind it is reaped on the
+                    // next SIGCHLD.
+                    break;
+                }
+                let _ = waitpid(pid, Some(WaitPidFlag::WNOHANG));
+            }
         }
     }
 }

@@ -14,7 +14,6 @@ use rinit_ipc::{
 use rinit_service::types::Longrun;
 use tokio::{
     net::UnixDatagram,
-    process::Child,
     select,
     sync::oneshot,
     task::JoinHandle,
@@ -32,6 +31,7 @@ use crate::supervision::{
     log_output,
     open_listen_sockets,
     run_short_lived_script,
+    SupervisedChild,
     signal_wait::{
         signal_wait,
         signal_wait_fun,
@@ -40,7 +40,7 @@ use crate::supervision::{
 };
 
 struct RunningScript {
-    child: Child,
+    child: SupervisedChild,
     logger: JoinHandle<Result<()>>,
     logger_stop: oneshot::Sender<()>,
 }
