@@ -20,6 +20,7 @@ use tokio::{
 use tracing::warn;
 
 use crate::supervision::{
+    cleanup_service_cgroup,
     exec_script,
     kill_process,
     log_output,
@@ -46,7 +47,7 @@ where
 
     let mut time_tried = 0;
     let success = loop {
-        let mut child = exec_script(script, env, &[], &[], &[])
+        let mut child = exec_script(service, script, env, &[], &[], &[])
             .await
             .context("unable to execute script")?;
         let (tx, rx) = oneshot::channel();
@@ -112,6 +113,10 @@ where
             break false;
         }
     };
+
+    // The oneshot is done for good (succeeded, or exhausted max_deaths): tear
+    // down its cgroup rather than leave an empty leftover directory behind.
+    cleanup_service_cgroup(service);
 
     Ok(success)
 }

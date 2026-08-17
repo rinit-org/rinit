@@ -73,7 +73,10 @@ use rinit_service::types::{
 use tokio::process::Command;
 use tracing::warn;
 
-use crate::supervision::SupervisedChild;
+use crate::supervision::{
+    cgroup,
+    SupervisedChild,
+};
 
 fn apply_rlimits(rlimits: &ResourceLimits) -> std::io::Result<()> {
     for (resource, limit) in [
@@ -90,6 +93,7 @@ fn apply_rlimits(rlimits: &ResourceLimits) -> std::io::Result<()> {
 }
 
 pub async fn exec_script(
+    service_name: &str,
     script: &Script,
     env: &ScriptEnvironment,
     extra_env: &[(&str, &str)],
@@ -196,6 +200,11 @@ pub async fn exec_script(
     let nice = script.nice;
     let oom_score_adjust = script.oom_score_adjust;
     let rlimits = script.rlimits;
+    // Create/configure the cgroup from here (async, parent side) since it
+    // may involve several syscalls; only the final move-self-into-it has to
+    // happen post-fork, in pre_exec, so the process never runs a single
+    // instruction outside its cgroup.
+    let cgroup_dir = cgroup::prepare_service_cgroup(service_name, &script.cgroup);
     unsafe {
         cmd.pre_exec(move || -> Result<(), std::io::Error> {
             // Runs post-fork, pre-exec, while still root: this is the only
@@ -215,6 +224,9 @@ pub async fn exec_script(
             }
             if let Some(mask) = script_umask {
                 set_umask(Mode::from_bits_truncate(mask));
+            }
+            if let Some(dir) = &cgroup_dir {
+                cgroup::join_self(dir)?;
             }
             apply_rlimits(&rlimits)?;
             if let Some(nice) = nice {
@@ -301,6 +313,7 @@ mod test {
         };
         let script = Script::new(prefix, execute);
         let child = exec_script(
+            "test",
             &script,
             &ScriptEnvironment::new(),
             &[],
@@ -353,7 +366,7 @@ mod test {
             ScriptPrefix::Path,
             r#"echo "an arg with spaces" second"#.to_string(),
         );
-        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+        let child = exec_script("test", &script, &ScriptEnvironment::new(), &[], &[], &[])
             .await
             .unwrap();
         let output = child.wait_with_output().await.unwrap();
@@ -374,7 +387,7 @@ mod test {
         script.umask = Some(0o027);
         script.nice = Some(5);
 
-        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+        let child = exec_script("test", &script, &ScriptEnvironment::new(), &[], &[], &[])
             .await
             .unwrap();
         let output = child.wait_with_output().await.unwrap();
@@ -402,7 +415,7 @@ mod test {
         script.oom_score_adjust = Some(300);
         script.rlimits.nofile = Some(RLimit { soft: 1024, hard: 2048 });
 
-        let child = exec_script(&script, &ScriptEnvironment::new(), &[], &[], &[])
+        let child = exec_script("test", &script, &ScriptEnvironment::new(), &[], &[], &[])
             .await
             .unwrap();
         let output = child.wait_with_output().await.unwrap();
@@ -410,5 +423,38 @@ mod test {
         let mut lines = stdout.lines();
         assert_eq!(lines.next().unwrap().trim(), "300");
         assert_eq!(lines.next().unwrap().trim(), "1024");
+    }
+
+    #[tokio::test]
+    async fn test_cgroup_membership_and_weight() {
+        use rinit_service::types::CGroupSettings;
+
+        // rinit's own cgroup isn't always delegated (e.g. a plain login
+        // session, or a container without the unified hierarchy mounted) —
+        // in that case cgroup support is skipped entirely, so nothing here
+        // is exercisable.
+        let Some(dir) =
+            cgroup::prepare_service_cgroup("rinit-test-cgroup-weight", &CGroupSettings::default())
+        else {
+            return;
+        };
+
+        let mut script = Script::new(ScriptPrefix::Sh, "cat /proc/self/cgroup".to_string());
+        script.cgroup.cpu_weight = Some(200);
+
+        let child = exec_script("rinit-test-cgroup-weight", &script, &ScriptEnvironment::new(), &[], &[], &[])
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+
+        assert!(
+            stdout.trim_end().ends_with(&format!("0::{}", dir.strip_prefix("/sys/fs/cgroup").unwrap().display())),
+            "child did not end up in the expected cgroup: {stdout}"
+        );
+        let weight = std::fs::read_to_string(dir.join("cpu.weight")).unwrap();
+        assert_eq!(weight.trim(), "200");
+
+        let _ = std::fs::remove_dir(&dir);
     }
 }

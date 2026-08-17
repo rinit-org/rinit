@@ -25,6 +25,7 @@ use tracing::{
 };
 
 use crate::supervision::{
+    cleanup_service_cgroup,
     exec_script,
     kill_process,
     listen_socket_names,
@@ -98,7 +99,7 @@ async fn try_start_process(
             }
             None => &[],
         };
-        let mut child = exec_script(script, &longrun.environment, extra_env, listen_fds, listen_names)
+        let mut child = exec_script(&longrun.name, script, &longrun.environment, extra_env, listen_fds, listen_names)
             .await
             .context("unable to execute script")?;
         let (logger_stop, logger_rx) = oneshot::channel();
@@ -309,6 +310,9 @@ pub async fn supervise_long_lived_process(
     if let Some(path) = notify_socket_path {
         let _ = std::fs::remove_file(&path);
     }
+    // The longrun is stopped for good (not just between restarts): tear down
+    // its cgroup rather than leave an empty leftover directory behind.
+    cleanup_service_cgroup(&longrun.name);
 
     Ok(())
 }

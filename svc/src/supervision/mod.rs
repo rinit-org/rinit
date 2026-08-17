@@ -1,3 +1,5 @@
+mod cgroup;
+pub use cgroup::cleanup_service_cgroup;
 mod exec_script;
 pub use exec_script::exec_script;
 mod kill_process;

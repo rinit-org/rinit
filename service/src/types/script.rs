@@ -43,6 +43,30 @@ impl ResourceLimits {
     }
 }
 
+/// Per-script cgroup v2 resource controls, applied to the service's own
+/// cgroup before the process is moved into it. `u64::MAX` means "max" (no
+/// limit), matching cgroup v2's own convention for e.g. `memory.max`.
+#[skip_serializing_none]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CGroupSettings {
+    /// `cpu.weight`, 1 (lowest) to 10000 (highest), default 100
+    pub cpu_weight: Option<u64>,
+    /// `memory.max`, in bytes
+    pub memory_max: Option<u64>,
+    /// `memory.high`, in bytes
+    pub memory_high: Option<u64>,
+    /// `pids.max`
+    pub tasks_max: Option<u64>,
+    /// `io.weight`, 1 (lowest) to 10000 (highest), default 100
+    pub io_weight: Option<u64>,
+}
+
+impl CGroupSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl TryFrom<String> for ScriptPrefix {
     type Error = InvalidScriptPrefixError;
 
@@ -111,6 +135,8 @@ pub struct Script {
     pub oom_score_adjust: Option<i32>,
     #[serde(default, skip_serializing_if = "ResourceLimits::is_empty")]
     pub rlimits: ResourceLimits,
+    #[serde(default, skip_serializing_if = "CGroupSettings::is_empty")]
+    pub cgroup: CGroupSettings,
 }
 
 impl Script {
@@ -175,6 +201,7 @@ impl Script {
             nice: None,
             oom_score_adjust: None,
             rlimits: ResourceLimits::default(),
+            cgroup: CGroupSettings::default(),
         }
     }
 

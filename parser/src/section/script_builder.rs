@@ -6,6 +6,7 @@ use std::{
 
 use nix::sys::signal::Signal;
 use rinit_service::types::{
+    CGroupSettings,
     InvalidScriptPrefixError,
     RLimit,
     ResourceLimits,
@@ -115,6 +116,29 @@ fn get_rlimit(
         })
 }
 
+/// Parse a cgroup v2 control value; "infinity"/"max" map to `u64::MAX`,
+/// matching cgroup v2's own "max" spelling for unlimited.
+fn get_cgroup_value(
+    values: &mut HashMap<&'static str, String>,
+    key: &'static str,
+) -> Result<Option<u64>, ScriptBuilderError> {
+    values
+        .remove(key)
+        .map(|value| -> Result<u64, ParseIntError> {
+            if value == "infinity" || value == "max" {
+                Ok(u64::MAX)
+            } else {
+                value.parse()
+            }
+        })
+        .transpose()
+        .with_context(|_| {
+            InvalidIntegerSnafu {
+                key: key.to_string(),
+            }
+        })
+}
+
 impl SectionBuilder for ScriptBuilder {
     fn build(
         &mut self,
@@ -179,6 +203,13 @@ impl SectionBuilder for ScriptBuilder {
                     core: get_rlimit(values, "rlimit_core")?,
                     r#as: get_rlimit(values, "rlimit_as")?,
                 };
+                let cgroup = CGroupSettings {
+                    cpu_weight: get_cgroup_value(values, "cpu_weight")?,
+                    memory_max: get_cgroup_value(values, "memory_max")?,
+                    memory_high: get_cgroup_value(values, "memory_high")?,
+                    tasks_max: get_cgroup_value(values, "tasks_max")?,
+                    io_weight: get_cgroup_value(values, "io_weight")?,
+                };
                 Ok(Script {
                     prefix,
                     execute,
@@ -194,6 +225,7 @@ impl SectionBuilder for ScriptBuilder {
                     nice,
                     oom_score_adjust,
                     rlimits,
+                    cgroup,
                 })
             })(values),
         );
@@ -217,6 +249,11 @@ impl SectionBuilder for ScriptBuilder {
             "rlimit_nproc",
             "rlimit_core",
             "rlimit_as",
+            "cpu_weight",
+            "memory_max",
+            "memory_high",
+            "tasks_max",
+            "io_weight",
         ]
     }
 
@@ -288,5 +325,33 @@ mod test {
             script.rlimits.r#as,
             Some(RLimit { soft: u64::MAX, hard: u64::MAX })
         );
+    }
+
+    #[test]
+    fn parse_cgroup_options() {
+        let mut builder = ScriptBuilder::new();
+        assert!(
+            builder
+                .parse_until_next_section(&[
+                    "prefix = bash",
+                    "execute = (",
+                    "    exit 0",
+                    ")",
+                    "cpu_weight = 200",
+                    "memory_max = 1073741824",
+                    "memory_high = infinity",
+                    "tasks_max = max",
+                    "io_weight = 50",
+                ])
+                .unwrap()
+                .is_empty()
+        );
+
+        let script = builder.script.unwrap().unwrap();
+        assert_eq!(script.cgroup.cpu_weight, Some(200));
+        assert_eq!(script.cgroup.memory_max, Some(1073741824));
+        assert_eq!(script.cgroup.memory_high, Some(u64::MAX));
+        assert_eq!(script.cgroup.tasks_max, Some(u64::MAX));
+        assert_eq!(script.cgroup.io_weight, Some(50));
     }
 }

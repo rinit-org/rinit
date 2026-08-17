@@ -24,6 +24,9 @@ rlimit_nofile = 1024:4096
 rlimit_nproc = 64
 rlimit_core = 0
 rlimit_as = infinity
+cpu_weight = 100
+memory_max = 536870912
+tasks_max = 512
 ```
 
 ## Fields
@@ -47,6 +50,11 @@ rlimit_as = infinity
 | `rlimit_nproc` | `soft[:hard]` | — | Max number of processes/threads (`RLIMIT_NPROC`). |
 | `rlimit_core` | `soft[:hard]` | — | Max core dump size in bytes (`RLIMIT_CORE`); `0` disables core dumps. |
 | `rlimit_as` | `soft[:hard]` | — | Max virtual address space size in bytes (`RLIMIT_AS`). |
+| `cpu_weight` | `1`-`10000` | — | cgroup v2 `cpu.weight`: relative CPU share against sibling services, higher wins more. |
+| `memory_max` | bytes or `infinity` | — | cgroup v2 `memory.max`: hard memory limit: OOM-kills processes in the cgroup that cross it. |
+| `memory_high` | bytes or `infinity` | — | cgroup v2 `memory.high`: soft memory limit: throttles rather than kills. |
+| `tasks_max` | integer or `infinity` | — | cgroup v2 `pids.max`: max number of tasks (processes/threads) the service may create. |
+| `io_weight` | `1`-`10000` | — | cgroup v2 `io.weight`: relative I/O share against sibling services. |
 
 All fields other than `prefix` and `execute` are optional and, when unset, simply don't touch
 that aspect of the child process (e.g. no `working_directory` means "don't chdir").
@@ -67,6 +75,16 @@ Each `rlimit_*` key takes either:
 - `soft:hard` (`rlimit_nofile = 1024:4096`),
 
 where either side may be the literal `infinity` for no limit.
+
+## cgroup v2 resource controls
+
+`cpu_weight`, `memory_max`, `memory_high`, `tasks_max` and `io_weight` are applied via a
+per-service cgroup v2 leaf cgroup, nested under `rinit.slice` in whatever cgroup rinit's own
+process lives in (`/sys/fs/cgroup/rinit.slice/<service>.service` when rinit runs as PID 1; a
+delegated subtree of the same shape in user mode). If the unified cgroup v2 hierarchy isn't
+mounted, or rinit's own cgroup isn't writable (no delegation), these fields are silently
+ignored rather than failing service startup — check with `systemd-cgls` or by reading
+`/sys/fs/cgroup/rinit.slice/<service>.service/*` to confirm they took effect.
 
 ## Notes on `down_signal`
 
