@@ -287,6 +287,11 @@ async fn main() -> Result<()> {
                         }
                     };
                     let handler = handler.clone();
+                    // Drop handles for connections that have already finished
+                    // before growing the vec: otherwise a long-running daemon
+                    // fielding many short-lived rctl invocations accumulates
+                    // one JoinHandle per connection for as long as it runs.
+                    handles.borrow_mut().retain(|h: &task::JoinHandle<()>| !h.is_finished());
                     handles.borrow_mut().push(task::spawn_local(async move {
                         if let Err(err) = handler.handle_stream(stream, false).await {
                             error!("{err}");
@@ -347,6 +352,7 @@ async fn main() -> Result<()> {
                         }
                     };
                     let handler = handler.clone();
+                    handles.borrow_mut().retain(|h: &task::JoinHandle<()>| !h.is_finished());
                     handles.borrow_mut().push(task::spawn_local(async move {
                         if let Err(err) = handler.handle_stream(stream, true).await {
                             error!("{err}");
