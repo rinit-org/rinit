@@ -6,6 +6,7 @@ pub mod system_init;
 
 use std::{
     cell::RefCell,
+    os::unix::fs::PermissionsExt,
     path::{
         Path,
         PathBuf,
@@ -217,6 +218,16 @@ async fn main() -> Result<()> {
         fs::create_dir_all(socket_dir)
             .await
             .with_context(|| format!("failed to create directory {socket_dir:?} for the rinit socket"))?;
+        // Unix socket permission bits are not reliably enforced by the
+        // kernel for connect(2) (historically ignored on Linux); the actual
+        // access boundary is directory search permission. Lock the socket's
+        // directory down so only its owner (root in system mode, the
+        // invoking user in user mode) can reach the socket at all, rather
+        // than relying on umask-derived defaults which are typically
+        // world-searchable (0755).
+        fs::set_permissions(socket_dir, std::fs::Permissions::from_mode(0o700))
+            .await
+            .with_context(|| format!("failed to restrict permissions on {socket_dir:?}"))?;
     }
 
     let listener = Rc::new(
