@@ -111,8 +111,9 @@ type Result<T> = std::result::Result<T, LiveGraphError>;
 
 impl LiveServiceGraph {
     pub fn new(config: Dirs) -> Result<Self> {
-        let graph = DependencyGraph::load(&config.graph_filename())
+        let mut graph = DependencyGraph::load(&config.graph_filename())
             .with_context(|_| LoadGraphSnafu)?;
+        Self::add_fstab_mounts(&mut graph);
         Ok(Self {
             live_services: graph
                 .nodes
@@ -121,6 +122,37 @@ impl LiveServiceGraph {
                 .collect(),
             config,
         })
+    }
+
+    /// Regenerate `/etc/fstab`-derived mount services and merge them into
+    /// `graph` in memory only (never persisted back to disk via
+    /// `graph.save`), so they're fresh on every start and disappear on
+    /// their own if `/etc/fstab` changes — generator semantics, not
+    /// enable/disable state. System mode only: fstab is a system-wide
+    /// concept, and mounting is a graceful no-op-on-failure operation
+    /// (`mount` on an already-mounted target just fails the oneshot, same
+    /// as any other oneshot failure), so this doesn't need to be
+    /// restricted to PID 1 the way the one-time essential-filesystem
+    /// bootstrap in system_init.rs is.
+    fn add_fstab_mounts(graph: &mut DependencyGraph) {
+        if unsafe { libc::getuid() } != 0 {
+            return;
+        }
+        let content = match std::fs::read_to_string("/etc/fstab") {
+            Ok(content) => content,
+            Err(err) => {
+                trace!("not generating fstab mount services: {err}");
+                return;
+            }
+        };
+        let services = rinit_service::fstab::generate_mount_services(&rinit_service::fstab::parse_fstab(&content));
+        if services.is_empty() {
+            return;
+        }
+        let names: Vec<String> = services.iter().map(|s| s.name().to_string()).collect();
+        if let Err(err) = graph.add_services(names, services) {
+            warn!("failed to add fstab-generated mount services to the graph: {err}");
+        }
     }
 
     pub async fn start_all_services(

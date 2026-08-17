@@ -13,4 +13,5 @@
   - [Environment](service-files/environment.md)
   - [Listening sockets](service-files/sockets.md)
   - [Templates](service-files/templates.md)
+- [Generated services](generated-services.md)
 - [CLI reference](cli-reference.md)
