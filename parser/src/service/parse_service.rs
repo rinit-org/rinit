@@ -124,7 +124,20 @@ pub fn parse_service(path: &Path) -> Result<Service> {
                 }
             })
         }
-        // "virtual" => VirtualParser::parse(name, reader),
+        "virtual" => {
+            let mut builder = VirtualBuilder::new(name);
+            builder.parse(&lines[2..]).with_context(|_| {
+                ServiceParseSnafu {
+                    path: path.to_owned(),
+                }
+            })?;
+
+            builder.build().with_context(|_| {
+                ServiceBuildSnafu {
+                    path: path.to_owned(),
+                }
+            })
+        }
         _ => {
             TypeNotFoundSnafu {
                 path: path.to_owned(),
@@ -191,6 +204,23 @@ mod test {
     bundle_no_options",
         );
         assert!(parse_service(&path).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn parse_virtual() -> Result<(), ParseServiceError> {
+        assert_eq!(
+            Service::Virtual(Virtual {
+                name: "cron".to_string(),
+                providers: vec!["cronie".to_string(), "fcron".to_string()],
+            }),
+            parse_service(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("test/samples/virtual")
+                    .as_path(),
+            )?
+        );
 
         Ok(())
     }

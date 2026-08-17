@@ -55,7 +55,7 @@ section:
 
 ```
 name = <service name>
-type = <bundle|longrun|oneshot>
+type = <bundle|longrun|oneshot|virtual>
 ```
 
 `name` must equal the file's stem (without the `.system`/`.user` extension) — this is checked
@@ -65,10 +65,7 @@ even if the names would later mismatch. `type` selects which sections are valid;
 - [Oneshot](oneshot.md) — runs once, e.g. a mount or a setup step
 - [Longrun](longrun.md) — a supervised daemon, restarted while enabled
 - [Bundle](bundle.md) — a named group of other services
-
-A fourth kind, `virtual`, exists in the data model (`rinit_service::types::Service::Virtual`,
-a name plus a list of concrete providers) but has no file syntax yet — it can only be
-constructed programmatically today.
+- [Virtual](virtual.md) — a name satisfied by any one of several concrete providers
 
 ## Templates
 

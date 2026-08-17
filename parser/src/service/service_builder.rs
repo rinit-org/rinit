@@ -5,6 +5,7 @@ use rinit_service::types::{
     ScriptEnvironment,
     Service,
     ServiceOptions,
+    Virtual,
 };
 use snafu::{
     ensure,
@@ -25,6 +26,7 @@ use crate::{
         SectionBuilder,
         SectionBuilderError,
         ServiceOptionsBuilder,
+        VirtualOptionsBuilder,
     },
 };
 
@@ -158,6 +160,40 @@ impl LongrunBuilder {
             sockets_builder: ListenSocketsBuilder::new(),
         }
     }
+}
+
+pub struct VirtualBuilder {
+    name: String,
+    options_builder: VirtualOptionsBuilder,
+}
+
+#[derive(Snafu, Debug)]
+pub enum VirtualBuilderError {
+    #[snafu(display("no options section found"))]
+    NoVirtualOptionsSection,
+}
+
+impl VirtualBuilder {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            options_builder: VirtualOptionsBuilder::new(),
+        }
+    }
+}
+
+impl ServiceBuilder for VirtualBuilder {
+    fn build(self) -> Result<Service, Box<dyn Error + Send + Sync>> {
+        Ok(Service::Virtual(Virtual {
+            name: self.name,
+            providers: self
+                .options_builder
+                .providers
+                .with_context(|| NoVirtualOptionsSectionSnafu)??,
+        }))
+    }
+
+    parse_sections!(self, "options", self.options_builder);
 }
 
 impl ServiceBuilder for BundleBuilder {

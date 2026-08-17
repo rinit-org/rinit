@@ -1,0 +1,8 @@
+name = cron
+type = virtual
+
+[options]
+providers = [
+  cronie
+  fcron
+]
