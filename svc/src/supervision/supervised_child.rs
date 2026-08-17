@@ -23,8 +23,19 @@ use tokio::process::Child;
 static SUPERVISED_PIDS: LazyLock<Mutex<HashSet<i32>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Lock the registry, recovering from poisoning instead of panicking.
+///
+/// A panic while the lock was held elsewhere would already be a bug, but the
+/// registry itself stays consistent (inserts/removes are infallible), so
+/// there's no reason to let that poisoning cascade into a second panic here.
+fn lock_supervised_pids() -> std::sync::MutexGuard<'static, HashSet<i32>> {
+    SUPERVISED_PIDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub fn is_supervised_pid(pid: i32) -> bool {
-    SUPERVISED_PIDS.lock().unwrap().contains(&pid)
+    lock_supervised_pids().contains(&pid)
 }
 
 /// A spawned child whose pid is registered as supervised for as long as this
@@ -39,7 +50,7 @@ impl SupervisedChild {
     pub fn new(child: Child) -> Self {
         let pid = child.id().map(|pid| pid as i32);
         if let Some(pid) = pid {
-            SUPERVISED_PIDS.lock().unwrap().insert(pid);
+            lock_supervised_pids().insert(pid);
         }
         Self {
             child: Some(child),
@@ -71,7 +82,7 @@ impl DerefMut for SupervisedChild {
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
         if let Some(pid) = self.pid.take() {
-            SUPERVISED_PIDS.lock().unwrap().remove(&pid);
+            lock_supervised_pids().remove(&pid);
         }
     }
 }
