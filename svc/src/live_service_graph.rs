@@ -5,6 +5,7 @@ use std::{
 
 use async_recursion::async_recursion;
 use async_scoped_local::TokioScope;
+use futures::future;
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
 use rinit_ipc::request_error::{
@@ -194,28 +195,32 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Result<()> {
-        let futures: Vec<_> = live_service
+        // Run all dependency starts concurrently rather than sequentially
+        // aborting on the first error: dependencies are lazy futures, so a
+        // sequential `for future in futures { future.await?; }` would bail
+        // out on the first failure and never even poll (i.e. never attempt
+        // to start) the remaining dependencies. Each dependency's actual
+        // success/failure is checked precisely afterwards by
+        // wait_on_deps_starting, so failures here are only logged.
+        let dep_futures = live_service
             .node
             .service
             .dependencies()
             .into_iter()
             .map(move |dep| async move {
-                let dep_service = self.live_services.get(&dep).with_context(|| {
-                    ServiceNotFoundSnafu {
-                        service: dep.clone(),
-                    }
-                })?;
+                let Some(dep_service) = self.live_services.get(&dep) else {
+                    return;
+                };
                 if dep_service.wait_idle_state().await == IdleServiceState::Down {
-                    // Awaiting here is safe, as starting services always mean spawning rsupervisor
-                    self.start_service(dep_service).await
-                } else {
-                    Ok(())
+                    if let Err(err) = self.start_service(dep_service).await {
+                        trace!(
+                            "dependency {dep} of {} failed to start: {err}",
+                            live_service.node.name()
+                        );
+                    }
                 }
-            })
-            .collect();
-        for future in futures {
-            future.await?;
-        }
+            });
+        future::join_all(dep_futures).await;
 
         // requires-one is an OR-group: try each candidate that exists in the
         // graph, in file order, and stop at the first that is already up or
@@ -310,7 +315,11 @@ impl LiveServiceGraph {
         live_service: &LiveService,
     ) -> Result<()> {
         for dep in live_service.node.service.dependencies() {
-            let dep_service = &self.live_services[&dep];
+            let dep_service = self.live_services.get(&dep).with_context(|| {
+                ServiceNotFoundSnafu {
+                    service: dep.clone(),
+                }
+            })?;
             let state = dep_service.wait_idle_state().await;
             ensure!(
                 state == IdleServiceState::Up,
