@@ -107,12 +107,17 @@ impl SectionBuilder for ScriptEnvironmentBuilder {
                 let (key, value) = line.split_once('=').unwrap();
                 let key = key.trim();
                 let value = value.trim();
-                env = unescape(value)
-                    .with_context(|_| UnescapeSnafu {})
-                    .and_then(|value| {
-                        env.as_mut().unwrap().add(key, value);
-                        env
-                    });
+                // Once `env` holds an error, keep it: overwriting it with Ok
+                // here would panic below on the next `.unwrap()` once a
+                // later line parses successfully after an earlier one failed
+                match unescape(value).with_context(|_| UnescapeSnafu {}) {
+                    Ok(value) => {
+                        if let Ok(env) = env.as_mut() {
+                            env.add(key, value);
+                        }
+                    }
+                    Err(e) => env = Err(e),
+                }
             }
         }
         self.environment = Some(env);
@@ -208,6 +213,14 @@ mod test {
             env.environment_files,
             vec!["/etc/foo.env".to_string(), "/etc/bar.env".to_string()]
         );
+    }
+
+    #[test]
+    fn invalid_escape_then_valid_line_does_not_panic() {
+        let mut builder = ScriptEnvironmentBuilder::new();
+        let res = builder.parse_until_next_section(&["BAD = \"a\\", "GOOD = fine"]);
+        assert!(res.is_ok());
+        assert!(builder.environment.unwrap().is_err());
     }
 
     #[test]
