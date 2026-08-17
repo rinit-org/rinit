@@ -64,7 +64,7 @@ where
                         Err(err) => {
                             warn!("{err}");
                             time_tried += 1;
-                            if time_tried == script.max_deaths {
+                            if time_tried >= script.max_deaths {
                                 break false;
                             }
                             continue
@@ -108,7 +108,7 @@ where
         logger.await??;
 
         time_tried += 1;
-        if time_tried == script.max_deaths {
+        if time_tried >= script.max_deaths {
             break false;
         }
     };

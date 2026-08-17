@@ -118,11 +118,13 @@ async fn try_start_process(
                     logger_stop.send(()).ok();
                     logger.await??;
                     time_tried += 1;
-                    if time_tried == longrun.run.max_deaths {
+                    if time_tried >= longrun.run.max_deaths {
                         return Ok(None);
                     }
                     if let Some(finish) = &longrun.finish {
-                        let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
+                        if let Err(err) = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await {
+                            warn!("finish script for {} failed: {err}", longrun.name);
+                        }
                     }
                     None
                 }
@@ -136,7 +138,7 @@ async fn try_start_process(
                             logger_stop.send(()).ok();
                             logger.await??;
                             time_tried += 1;
-                            if time_tried == longrun.run.max_deaths {
+                            if time_tried >= longrun.run.max_deaths {
                                 return Ok(None);
                             }
                             None
@@ -167,11 +169,13 @@ async fn try_start_process(
                         logger_stop.send(()).ok();
                         logger.await??;
                         time_tried += 1;
-                        if time_tried == longrun.run.max_deaths {
+                        if time_tried >= longrun.run.max_deaths {
                             return Ok(None);
                         }
                         if let Some(finish) = &longrun.finish {
-                            let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
+                            if let Err(err) = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await {
+                                warn!("finish script for {} failed: {err}", longrun.name);
+                            }
                         }
                         None
                     } else {
@@ -295,7 +299,9 @@ pub async fn supervise_long_lived_process(
         }
 
         if let Some(finish) = &longrun.finish {
-            let _ = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await;
+            if let Err(err) = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await {
+                warn!("finish script for {} failed: {err}", longrun.name);
+            }
         }
     }
 
