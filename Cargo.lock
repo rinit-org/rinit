@@ -1149,7 +1149,6 @@ name = "rinit-ipc"
 version = "0.1.0"
 dependencies = [
  "futures",
- "lazy_static",
  "nix",
  "remoc",
  "rinit-service",
@@ -1194,7 +1193,6 @@ dependencies = [
  "flexi_logger",
  "futures",
  "indexmap",
- "lazy_static",
  "lexopt",
  "libc",
  "nix",

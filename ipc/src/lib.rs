@@ -12,6 +12,3 @@ pub use get_host_address::get_host_address;
 pub use reply::Reply;
 pub use request::Request;
 pub use request_error::RequestError;
-
-#[macro_use]
-extern crate lazy_static;
