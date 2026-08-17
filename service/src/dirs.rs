@@ -49,6 +49,8 @@ pub enum DirsError {
         #[snafu(source(from(figment::Error, Box::new)))]
         source: Box<figment::Error>,
     },
+    #[snafu(display("unable to serialize the default user directories: {source}"))]
+    SerializeUserDirsError { source: toml::ser::Error },
 }
 
 type Result<T, E = DirsError> = std::result::Result<T, E>;
@@ -79,9 +81,9 @@ impl Dirs {
                     Self::new_system_dirs().configdir.join(DIRS_FILE_NAME),
                 ));
         } else {
-            dirs = dirs.merge(providers::Toml::string(
-                &toml::to_string(&Self::new_user_dirs(&xdg)?).unwrap(),
-            ));
+            let user_dirs_toml = toml::to_string(&Self::new_user_dirs(&xdg)?)
+                .context(SerializeUserDirsSnafu {})?;
+            dirs = dirs.merge(providers::Toml::string(&user_dirs_toml));
             // Configuration from /etc/rinit/dirs.conf is not read in user mode
             // because the values are completely different.
             // TODO: Add a /etc/rinit/user/env with RINIT_ env values

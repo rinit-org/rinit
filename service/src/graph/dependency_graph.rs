@@ -18,6 +18,7 @@ use serde::{
 };
 use snafu::{
     ensure,
+    OptionExt,
     ResultExt,
     Snafu,
 };
@@ -45,6 +46,8 @@ pub enum DependencyGraphError {
     ServiceNotEnabled { service: String },
     #[snafu(display("service {service} is already enabled"))]
     ServiceAlreadyEnabled { service: String },
+    #[snafu(display("service {service} was requested to be enabled but was not among the services provided"))]
+    ServiceToEnableNotFound { service: String },
 }
 
 #[derive(Debug, Snafu)]
@@ -57,6 +60,10 @@ pub enum GraphFileError {
     SerializeGraph { source: serde_json::Error },
     #[snafu(display("unable to write the dependency graph to {}: {source}", path.display()))]
     WriteGraphFile { path: PathBuf, source: io::Error },
+    #[snafu(display(
+        "the dependency graph is corrupted: service {service} depends on missing service {dependency}"
+    ))]
+    CorruptGraph { service: String, dependency: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -85,7 +92,29 @@ impl DependencyGraph {
             return Ok(Self::new());
         }
         let bytes = fs::read(path).context(ReadGraphFileSnafu { path })?;
-        serde_json::from_slice(&bytes).context(DeserializeGraphSnafu)
+        let graph: Self = serde_json::from_slice(&bytes).context(DeserializeGraphSnafu)?;
+        graph.validate()?;
+        Ok(graph)
+    }
+
+    /// Check that every hard dependency referenced by a node actually exists
+    /// in the graph. The file can be hand-edited or come from an
+    /// incompatible version, and every other method assumes this holds, so
+    /// it must be caught here with a clear error rather than panicking deep
+    /// inside a later graph operation.
+    fn validate(&self) -> Result<(), GraphFileError> {
+        for (name, node) in &self.nodes {
+            for dep in node.service.dependencies() {
+                ensure!(
+                    self.nodes.contains_key(&dep),
+                    CorruptGraphSnafu {
+                        service: name.clone(),
+                        dependency: dep
+                    }
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Persist the graph to `path` atomically (write to a temporary file in
@@ -162,12 +191,15 @@ impl DependencyGraph {
         // Update enabled services set
         new.enabled_services.extend(services_to_enable.iter().cloned());
 
-        new.check_cycles(
-            services_to_enable
-                .iter()
-                .map(|name| new.nodes.get_index_of(name).unwrap())
-                .collect(),
-        )?;
+        let indices_to_enable = services_to_enable
+            .iter()
+            .map(|name| {
+                new.nodes
+                    .get_index_of(name)
+                    .context(ServiceToEnableNotFoundSnafu { service: name.clone() })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        new.check_cycles(indices_to_enable)?;
 
         *self = new;
         Ok(())
@@ -209,7 +241,9 @@ impl DependencyGraph {
             let old_dependencies = node.service.dependencies();
             let old_requires_one = node.service.requires_one().to_vec();
             for dep in old_dependencies {
-                self.nodes.get_mut(&dep).unwrap().remove_dependent(&name);
+                if let Some(dep_node) = self.nodes.get_mut(&dep) {
+                    dep_node.remove_dependent(&name);
+                }
             }
             for dep in old_requires_one {
                 if let Some(dep_node) = self.nodes.get_mut(&dep) {
@@ -234,8 +268,16 @@ impl DependencyGraph {
             let (name, node) = self.nodes.get_index(*index).unwrap();
             let name = name.clone();
             let requires_one = node.service.requires_one().to_vec();
+            // For a newly-added node this is always Some: check_dependencies already
+            // validated it runs first. For a *replaced* node, populate_dependents runs
+            // before check_dependencies (see replace_existing_nodes), so a dependency
+            // named by the new definition but not present in the graph must be skipped
+            // here rather than unwrapped; check_dependencies rejects the whole
+            // operation right afterwards and reports it properly.
             for dep in node.service.dependencies() {
-                self.nodes.get_mut(&dep).unwrap().add_dependent(name.clone());
+                if let Some(dep_node) = self.nodes.get_mut(&dep) {
+                    dep_node.add_dependent(name.clone());
+                }
             }
             // requires-one candidates are an OR-group: not every candidate
             // needs to exist, but any that do must not be torn down while
@@ -338,7 +380,7 @@ impl DependencyGraph {
         let edges: Vec<usize> = service
             .dependencies()
             .iter()
-            .map(|dep| self.nodes.get_index_of(dep).unwrap())
+            .filter_map(|dep| self.nodes.get_index_of(dep))
             .chain(
                 service
                     .requires_one()
@@ -813,6 +855,47 @@ mod test {
             Err(DependencyGraphError::RequiresOneUnfulfilledError {
                 service: "foo".to_string(),
                 group: vec!["bar".to_string(), "baz".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn replacing_a_node_with_a_missing_dependency_errors_instead_of_panicking() {
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["top".to_string()],
+                vec![
+                    create_new_service("top", {
+                        let mut options = ServiceOptions::new();
+                        options.dependencies = vec!["foo".to_string()];
+                        options
+                    }),
+                    create_new_service("foo", ServiceOptions::new()),
+                ],
+            )
+            .unwrap();
+
+        // Re-enabling another service whose set redefines "foo" to depend on
+        // something that doesn't exist must be rejected by check_dependencies
+        // while replacing the node, not panic while populating dependents
+        // (populate_dependents runs before check_dependencies on this path).
+        let res = graph.add_services(
+            vec!["other".to_string()],
+            vec![
+                create_new_service("other", ServiceOptions::new()),
+                create_new_service("foo", {
+                    let mut options = ServiceOptions::new();
+                    options.dependencies = vec!["missing".to_string()];
+                    options
+                }),
+            ],
+        );
+        assert_eq!(
+            res,
+            Err(DependencyGraphError::DependenciesUnfulfilledError {
+                service: "foo".to_string(),
+                dependency: "missing".to_string(),
             })
         );
     }
