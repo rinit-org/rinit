@@ -1,3 +1,4 @@
+use nix::unistd::Uid;
 use remoc::rch;
 use rinit_ipc::{
     request_error::RequestError,
@@ -55,6 +56,10 @@ impl RequestHandler {
         stream: UnixStream,
         shutdown: bool,
     ) -> Result<(), ConnectionError> {
+        if !Self::is_authorized(&stream) {
+            warn!("rejected connection from an unauthorized peer");
+            return Ok(());
+        }
         let (socket_rx, socket_tx) = stream.into_split();
         let (conn, mut tx, mut rx): (
             _,
@@ -248,6 +253,24 @@ impl RequestHandler {
         for name in marked {
             if let Err(err) = graph.update_service(&name) {
                 warn!("unable to update service {name}: {err}");
+            }
+        }
+    }
+
+    /// Only the socket owner's uid or root may issue requests.
+    ///
+    /// This is defense in depth on top of the restrictive permissions the
+    /// socket's directory is created with: Linux does not reliably enforce
+    /// a Unix socket's own mode bits for connect(2), so an unexpectedly
+    /// permissive directory (a misconfigured deployment, a stale socket
+    /// left over from a different setup, ...) must not translate into
+    /// arbitrary local users controlling rinit.
+    fn is_authorized(stream: &UnixStream) -> bool {
+        match stream.peer_cred() {
+            Ok(cred) => cred.uid() == 0 || cred.uid() == Uid::current().as_raw(),
+            Err(err) => {
+                warn!("unable to get peer credentials, rejecting connection: {err}");
+                false
             }
         }
     }
