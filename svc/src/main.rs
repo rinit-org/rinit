@@ -101,8 +101,15 @@ fn parse_args() -> Result<Args, lexopt::Error> {
             Short('c') | Long("config") => {
                 config = Some(PathBuf::from(parser.value()?));
             }
-            Long("help") => {
-                println!("Usage: rsvc [-c|--config=CONFIG]");
+            Short('h') | Long("help") => {
+                println!(
+                    "Usage: rsvc [-c|--config=CONFIG] [-q|--quiet] [-v|--verbose]\n\n\
+                     Options:\n  \
+                     -c, --config=CONFIG  Path to the rinit configuration directory\n  \
+                     -q, --quiet          Lower log verbosity to warnings and errors only\n  \
+                     -v, --verbose        Raise log verbosity to debug\n  \
+                     -h, --help           Print this message"
+                );
                 std::process::exit(0);
             }
             Short('q') | Long("quiet") => {
@@ -167,7 +174,14 @@ pub async fn signal_wait() -> Signal {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args = parse_args()?;
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}");
+            eprintln!("Try 'rsvc --help' for more information.");
+            std::process::exit(2);
+        }
+    };
     let config = Dirs::new(args.config)?;
 
     // Setup logging
