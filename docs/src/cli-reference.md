@@ -16,7 +16,7 @@ Enable one or more services (and their dependencies), so they start on the next 
 | `--runlevel <boot\|default>` | Runlevel the services must belong to (default: `default`). |
 | `--stop-at-errors` | Abort on the first failure instead of continuing with the remaining services. |
 
-## `rctl disable [services]...`
+## `rctl disable <services>...`
 
 Disable one or more services. This does not stop a currently-running service — stop it
 separately with `rctl stop` if needed.
@@ -26,20 +26,19 @@ separately with `rctl stop` if needed.
 | `--atomic-changes` | Disable all listed services as a single all-or-nothing graph update. |
 | `--runlevel <boot\|default>` | Runlevel the services must belong to (default: `default`). |
 
-## `rctl start [services]...`
+## `rctl start <services>...`
 
 Start each given, already-enabled service in turn, reporting success/failure per service.
-With no service names, this is a no-op.
 
 | Flag | Meaning |
 |---|---|
 | `--runlevel <boot\|default>` | Runlevel the services belong to (default: `default`). |
 
-## `rctl stop [services]...`
+## `rctl stop <services>...`
 
 Stop each given service. Same `--runlevel` flag as `start`.
 
-## `rctl restart [services]...`
+## `rctl restart <services>...`
 
 Restart each given service. Same `--runlevel` flag as `start`.
 

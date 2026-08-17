@@ -12,6 +12,7 @@ use crate::{
 pub struct RestartCommand {
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
+    #[clap(required = true)]
     services: Vec<String>,
 }
 

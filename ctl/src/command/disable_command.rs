@@ -21,6 +21,7 @@ use crate::{
 
 #[derive(Parser)]
 pub struct DisableCommand {
+    #[clap(required = true)]
     services: Vec<String>,
     #[clap(long = "atomic-changes")]
     pub atomic_changes: bool,
