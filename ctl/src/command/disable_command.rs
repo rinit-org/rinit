@@ -19,12 +19,20 @@ use crate::{
     Dirs,
 };
 
+/// Disable one or more previously enabled services.
+///
+/// This removes the services from the dependency graph; it does not stop
+/// them if they are currently running (use `rctl stop` for that).
 #[derive(Parser)]
 pub struct DisableCommand {
+    /// Names of the services to disable
     #[clap(required = true)]
     services: Vec<String>,
+    /// Disable all the given services as a single, all-or-nothing change
+    /// instead of one by one
     #[clap(long = "atomic-changes")]
     pub atomic_changes: bool,
+    /// Runlevel the services must belong to (boot or default)
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
 }
@@ -96,7 +104,7 @@ impl DisableCommand {
             let request = Request::ReloadGraph;
             conn.send_request(request).await??;
         } else {
-            eprintln!("unable to connect to rsvc");
+            eprintln!("unable to connect to the rinit service, the graph will be reloaded on next start");
         }
 
         Ok(())

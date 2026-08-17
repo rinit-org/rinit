@@ -36,8 +36,12 @@ fn colored_state(state: &ServiceState) -> String {
     }
 }
 
+/// Show the current state of services.
+///
+/// With no arguments, shows the state of every service known to rinit.
 #[derive(Parser)]
 pub struct StatusCommand {
+    /// Names of the services to show; defaults to all services
     services: Vec<String>,
 }
 

@@ -7,6 +7,7 @@ use rinit_ipc::{
 
 use crate::Dirs;
 
+/// Stop all services and power off the system.
 #[derive(Parser)]
 pub struct PoweroffCommand {}
 

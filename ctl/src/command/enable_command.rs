@@ -23,16 +23,29 @@ use crate::{
     Dirs,
 };
 
+/// Enable one or more services.
+///
+/// The named services and their dependencies are parsed and added to the
+/// dependency graph. By default each service is enabled independently: if
+/// one fails, the others are still processed and the graph is saved after
+/// each success. Enabled services are not started unless --start is passed.
 #[derive(Parser)]
 pub struct EnableCommand {
+    /// Names of the services to enable
     #[clap(required = true)]
     services: Vec<String>,
+    /// Enable all the given services as a single, all-or-nothing change
+    /// instead of one by one
     #[clap(long = "atomic-changes")]
     pub atomic_changes: bool,
+    /// Start each service right after enabling it
     #[clap(short, long = "start")]
     pub start: bool,
+    /// Runlevel the services must belong to (boot or default)
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
+    /// Stop at the first service that fails to enable or start, instead of
+    /// continuing with the rest
     #[clap(long)]
     stop_at_errors: bool,
 }

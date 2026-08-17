@@ -8,10 +8,13 @@ use crate::{
     Dirs,
 };
 
+/// Restart one or more services.
 #[derive(Parser)]
 pub struct RestartCommand {
+    /// Runlevel the services must belong to (boot or default)
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
+    /// Names of the services to restart
     #[clap(required = true)]
     services: Vec<String>,
 }

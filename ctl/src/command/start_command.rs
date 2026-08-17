@@ -8,10 +8,13 @@ use crate::{
     Dirs,
 };
 
+/// Start one or more enabled services.
 #[derive(Parser)]
 pub struct StartCommand {
+    /// Runlevel the services must belong to (boot or default)
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
+    /// Names of the services to start
     #[clap(required = true)]
     services: Vec<String>,
 }

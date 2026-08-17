@@ -7,6 +7,7 @@ use rinit_ipc::{
 
 use crate::Dirs;
 
+/// Stop all services and re-execute rinit without rebooting the system.
 #[derive(Parser)]
 pub struct SoftRebootCommand {}
 

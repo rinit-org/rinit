@@ -7,6 +7,7 @@ use rinit_ipc::{
 
 use crate::Dirs;
 
+/// Ask rinit to reload the dependency graph from disk.
 #[derive(Parser)]
 pub struct ReloadCommand {}
 

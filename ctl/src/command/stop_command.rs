@@ -8,10 +8,13 @@ use crate::{
     Dirs,
 };
 
+/// Stop one or more running services.
 #[derive(Parser)]
 pub struct StopCommand {
+    /// Runlevel the services must belong to (boot or default)
     #[clap(long, default_value_t)]
     runlevel: RunLevel,
+    /// Names of the services to stop
     #[clap(required = true)]
     services: Vec<String>,
 }
