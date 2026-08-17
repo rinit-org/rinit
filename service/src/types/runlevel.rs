@@ -18,7 +18,7 @@ pub enum RunLevel {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(display(""))]
+#[snafu(display("invalid runlevel '{runlevel}', expected 'boot' or 'default'"))]
 pub struct RunLevelParseError {
     runlevel: String,
 }
