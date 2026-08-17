@@ -149,16 +149,34 @@ pub async fn exec_script(
     };
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
+    // `Command::uid`/`gid` alone only call setuid(2)/setgid(2): they do not
+    // touch the supplementary group list, so a child would otherwise keep
+    // every group the parent (root, in system mode) belongs to. When a user
+    // is given, resolve its own username and primary gid so pre_exec can
+    // call initgroups(3) for it below, and so a `User=` without a `Group=`
+    // drops into that user's primary group instead of silently staying in
+    // the parent's group (typically gid 0).
+    let mut initgroups_for: Option<(std::ffi::CString, nix::unistd::Gid)> = None;
     if let Some(user) = &script.user {
-        cmd.uid(
-            User::from_name(user)
-                .with_context(|| format!("unable to get UID for user {}", user))?
-                .with_context(|| format!("unable to find UID for user {}", user))?
-                .uid
-                .as_raw(),
-        );
-    }
-    if let Some(group) = &script.group {
+        let user_info = User::from_name(user)
+            .with_context(|| format!("unable to get UID for user {}", user))?
+            .with_context(|| format!("unable to find UID for user {}", user))?;
+        cmd.uid(user_info.uid.as_raw());
+        let target_gid = if let Some(group) = &script.group {
+            Group::from_name(group)
+                .with_context(|| format!("unable to get GID for group {}", group))?
+                .with_context(|| format!("unable to find GID for group {}", group))?
+                .gid
+        } else {
+            user_info.gid
+        };
+        cmd.gid(target_gid.as_raw());
+        initgroups_for = Some((
+            std::ffi::CString::new(user.as_str())
+                .with_context(|| format!("invalid user name {}", user))?,
+            target_gid,
+        ));
+    } else if let Some(group) = &script.group {
         cmd.gid(
             Group::from_name(group)
                 .with_context(|| format!("unable to get GID for group {}", group))?
@@ -180,6 +198,13 @@ pub async fn exec_script(
     let rlimits = script.rlimits;
     unsafe {
         cmd.pre_exec(move || -> Result<(), std::io::Error> {
+            // Runs post-fork, pre-exec, while still root: this is the only
+            // point at which the supplementary group list can be replaced.
+            // std applies the uid/gid set via `Command::uid`/`gid` after all
+            // pre_exec closures have run, so setuid(2) hasn't happened yet.
+            if let Some((user, gid)) = &initgroups_for {
+                nix::unistd::initgroups(user, *gid)?;
+            }
             let mask = SigSet::empty();
             if let Err(err) = mask.thread_swap_mask(SigmaskHow::SIG_SETMASK) {
                 warn!("failed to unblock signals: {:#?}", err);
