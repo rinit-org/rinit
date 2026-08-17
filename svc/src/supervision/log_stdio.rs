@@ -41,7 +41,13 @@ pub fn log_buf(
         }
         return Ok(());
     }
-    let buf: &str = std::str::from_utf8(buf)?;
+    // Lossy rather than strict: a chunk boundary can legitimately split a
+    // multi-byte UTF-8 character across two reads, and a service's output is
+    // not guaranteed to be UTF-8 at all (arbitrary binaries write arbitrary
+    // bytes to stdout/stderr). Erroring out here would silently drop the
+    // whole buffered chunk instead of logging it.
+    let buf = String::from_utf8_lossy(buf);
+    let buf: &str = &buf;
     let mut last_newline = 0;
     // If there is output remaining from the latest read call
     // and there is a newline in buf
