@@ -37,7 +37,6 @@ use nix::{
             reboot,
             RebootMode,
         },
-        signal::Signal,
         wait::{
             waitid,
             waitpid,
@@ -61,6 +60,7 @@ use rinit_service::{
     dirs::Dirs,
     types::RunLevel,
 };
+use supervision::signal_wait;
 use tokio::{
     fs,
     net::UnixListener,
@@ -161,17 +161,6 @@ fn reap_zombies() {
     }
 }
 
-pub async fn signal_wait() -> Signal {
-    let mut sigint =
-        signal(SignalKind::interrupt()).expect("failed to register SIGINT handler");
-    let mut sigterm =
-        signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
-    select! {
-        _ = sigint.recv() => Signal::SIGINT,
-        _ = sigterm.recv() => Signal::SIGTERM,
-    }
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = match parse_args() {
@@ -259,8 +248,17 @@ async fn main() -> Result<()> {
             // reap them to prevent zombie accumulation.
             if getpid() == Pid::from_raw(1) {
                 spawn_local(async move {
-                    let mut sigchld = signal(SignalKind::child())
-                        .expect("failed to register SIGCHLD handler");
+                    let mut sigchld = match signal(SignalKind::child()) {
+                        Ok(sigchld) => sigchld,
+                        Err(err) => {
+                            // Without this handler orphaned children become
+                            // permanent zombies (a slow leak, not a crash);
+                            // that beats taking PID 1 down over a signal
+                            // registration failure.
+                            error!("failed to register SIGCHLD handler: {err}; zombie processes will not be reaped");
+                            return;
+                        }
+                    };
                     loop {
                         sigchld.recv().await;
                         reap_zombies();
