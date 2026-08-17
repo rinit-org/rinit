@@ -50,6 +50,21 @@ use command::{
 };
 use rinit_service::dirs::Dirs;
 
+/// Print an error's full cause chain via `Display`, one cause per line.
+///
+/// `{e:?}` would show the same chain but also appends an internal
+/// `Location:` trace on every line — useful in a bug report, not in the
+/// output of an everyday command like `rctl status` run with no daemon up.
+fn print_error(e: &eyre::Report) {
+    let mut chain = e.chain();
+    if let Some(top) = chain.next() {
+        eprintln!("{top}");
+    }
+    for cause in chain {
+        eprintln!("Caused by:\n    {cause}");
+    }
+}
+
 // This has to be async just for AsyncConnection
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -57,7 +72,7 @@ async fn main() {
     let config = match Dirs::new(None) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e:?}");
+            print_error(&e.into());
             std::process::exit(1);
         }
     };
@@ -77,7 +92,7 @@ async fn main() {
     };
 
     if let Err(e) = result {
-        eprintln!("{e}");
+        print_error(&e);
         std::process::exit(1);
     }
 }
