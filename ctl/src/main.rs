@@ -44,7 +44,7 @@ async fn main() {
     let config = match Dirs::new(None) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{e:?}");
             std::process::exit(1);
         }
     };
