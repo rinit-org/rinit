@@ -52,14 +52,18 @@ pub async fn send_service_requests(
     let mut conn = AsyncConnection::new_host_address().await?;
     let mut error = false;
     for service in services {
-        match conn.send_request(make_request(service.clone())).await?? {
-            Reply::Success(true) => println!("Service {service} {verb_past} successfully."),
-            Reply::Success(false) => {
+        match conn.send_request(make_request(service.clone())).await? {
+            Ok(Reply::Success(true)) => println!("Service {service} {verb_past} successfully."),
+            Ok(Reply::Success(false)) => {
                 eprintln!("Service {service} failed to {verb}.");
                 error = true;
             }
-            _ => {
+            Ok(_) => {
                 eprintln!("Unexpected reply for service {service}.");
+                error = true;
+            }
+            Err(err) => {
+                eprintln!("Service {service} failed to {verb}: {err}");
                 error = true;
             }
         }

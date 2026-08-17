@@ -100,11 +100,16 @@ impl EnableCommand {
                 // If the user asked us to start the services, try to start them one by one
                 if self.start {
                     for service in &self.services {
-                        if start_service(&mut conn, service, self.runlevel).await? {
-                            println!("Service {service} started successfully.");
-                        } else {
-                            println!("Service {service} failed to start.");
-                            success = false;
+                        match start_service(&mut conn, service, self.runlevel).await {
+                            Ok(true) => println!("Service {service} started successfully."),
+                            Ok(false) => {
+                                println!("Service {service} failed to start.");
+                                success = false;
+                            }
+                            Err(err) => {
+                                eprintln!("Service {service} failed to start: {err}");
+                                success = false;
+                            }
                         }
                     }
                 }

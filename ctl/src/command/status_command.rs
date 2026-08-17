@@ -60,7 +60,10 @@ impl StatusCommand {
                 Ok(reply) => {
                     match reply {
                         Reply::ServicesStates(states) => states,
-                        _ => unreachable!(),
+                        _ => {
+                            eprintln!("received an unexpected reply");
+                            Vec::new()
+                        }
                     }
                 }
                 Err(err) => {
