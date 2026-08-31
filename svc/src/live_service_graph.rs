@@ -475,17 +475,27 @@ impl LiveServiceGraph {
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
             }
             Service::Virtual(virtual_service) => {
-                // Stop the first running provider
+                // Stop the first present provider that is (or is about to
+                // be) up. A provider still starting is awaited first so a
+                // start/stop race doesn't leave it running unstopped while
+                // this virtual service is marked down.
                 for provider_name in &virtual_service.providers {
-                    if let Some(provider_live) =
-                        self.live_services.get(provider_name.as_str())
-                    {
-                        if provider_live.state()
-                            == ServiceState::Idle(IdleServiceState::Up)
-                        {
-                            self.stop_service_impl(provider_live).await?;
-                            break;
+                    let Some(provider_live) = self.live_services.get(provider_name.as_str())
+                    else {
+                        continue;
+                    };
+                    let state = match provider_live.state() {
+                        ServiceState::Idle(state) => state,
+                        ServiceState::Transitioning(TransitioningServiceState::Starting) => {
+                            provider_live.wait_idle_state().await
                         }
+                        ServiceState::Transitioning(TransitioningServiceState::Stopping) => {
+                            continue
+                        }
+                    };
+                    if state == IdleServiceState::Up {
+                        self.stop_service_impl(provider_live).await?;
+                        break;
                     }
                 }
                 live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
