@@ -427,6 +427,18 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Result<()> {
+        // Idempotent: a Virtual service and its provider can each reach here
+        // for the same provider independently (Virtual::dependencies() is
+        // empty, so no dependent back-edge orders them relative to each
+        // other in stop_all_services). Bail out if already stopping/stopped
+        // so a non-idempotent stop script doesn't run twice.
+        if matches!(
+            live_service.state(),
+            ServiceState::Idle(IdleServiceState::Down)
+                | ServiceState::Transitioning(TransitioningServiceState::Stopping)
+        ) {
+            return Ok(());
+        }
         live_service.update_state(ServiceState::Transitioning(
             TransitioningServiceState::Stopping,
         ));
