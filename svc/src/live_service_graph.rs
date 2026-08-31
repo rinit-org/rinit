@@ -149,6 +149,27 @@ impl LiveServiceGraph {
         if services.is_empty() {
             return;
         }
+        // Skip only the individual entries that collide with an existing node
+        // (a user-defined service, or a leftover from a prior run) rather than
+        // either dropping the whole batch on one collision or letting
+        // add_services silently overwrite the existing node with the
+        // generated one.
+        let services: Vec<Service> = services
+            .into_iter()
+            .filter(|service| {
+                let collides = graph.nodes.contains_key(service.name());
+                if collides {
+                    warn!(
+                        "not generating fstab mount service {}: a service with that name already exists",
+                        service.name()
+                    );
+                }
+                !collides
+            })
+            .collect();
+        if services.is_empty() {
+            return;
+        }
         let names: Vec<String> = services.iter().map(|s| s.name().to_string()).collect();
         if let Err(err) = graph.add_services(names, services) {
             warn!("failed to add fstab-generated mount services to the graph: {err}");
