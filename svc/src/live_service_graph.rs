@@ -352,11 +352,18 @@ impl LiveServiceGraph {
                     .iter()
                     .find(|p| self.live_services.contains_key(p.as_str()))
                     .cloned();
-                if let Some(provider_name) = provider_name {
+                let state = if let Some(provider_name) = provider_name {
                     let provider_live = &self.live_services[&provider_name];
                     self.start_service(provider_live).await?;
-                }
-                live_service.update_state(ServiceState::Idle(IdleServiceState::Up));
+                    IdleServiceState::Up
+                } else {
+                    warn!(
+                        "no provider for virtual service {} is present in the graph",
+                        live_service.node.name()
+                    );
+                    IdleServiceState::Down
+                };
+                live_service.update_state(ServiceState::Idle(state));
             }
         };
 
