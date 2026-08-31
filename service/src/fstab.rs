@@ -79,14 +79,18 @@ pub fn parse_fstab(content: &str) -> Vec<FstabEntry> {
 
 /// Entries systemd's generator (and traditional `mount -a`) would also
 /// leave alone: `noauto`, swap, and the pseudo mount point `none` (used by
-/// swap entries), plus `/` itself — it's mounted by the kernel before rinit
-/// ever runs, and generating a plain `mount /` for it would just fail with
-/// "already mounted"; remounting root with different options isn't handled
-/// here (documented as a known gap, not invented).
+/// swap entries), plus `/` and the virtual filesystems `mount_essential_filesystems`
+/// (svc/src/system_init.rs) already mounts before rinit ever builds the graph
+/// (`/proc`, `/sys`, `/dev`, `/run`) — generating a plain `mount` for any of
+/// them would just fail with "already mounted"; remounting root or those
+/// virtual filesystems with different options isn't handled here (documented
+/// as a known gap, not invented).
+const ALREADY_MOUNTED: &[&str] = &["/", "/proc", "/sys", "/dev", "/run"];
+
 fn is_auto_mountable(entry: &FstabEntry) -> bool {
     entry.fstype != "swap"
         && entry.mountpoint != "none"
-        && entry.mountpoint != "/"
+        && !ALREADY_MOUNTED.contains(&entry.mountpoint.as_str())
         && !entry.options.split(',').any(|opt| opt == "noauto")
 }
 
@@ -217,6 +221,23 @@ mod test {
             "/dev/sda1 / ext4 defaults 0 1\n\
              /dev/sda2 none swap sw 0 0\n\
              /dev/sda3 /mnt/backup ext4 noauto 0 2\n\
+             /dev/sda4 /data ext4 defaults 0 2\n",
+        );
+        let services = generate_mount_services(&entries);
+        let names: Vec<&str> = services
+            .iter()
+            .map(|s| s.name())
+            .collect();
+        assert_eq!(names, vec!["mnt-data", LOCAL_FS_BUNDLE]);
+    }
+
+    #[test]
+    fn skips_essential_virtual_filesystems() {
+        let entries = parse_fstab(
+            "proc /proc proc defaults 0 0\n\
+             sysfs /sys sysfs defaults 0 0\n\
+             devtmpfs /dev devtmpfs defaults 0 0\n\
+             tmpfs /run tmpfs defaults,mode=0755 0 0\n\
              /dev/sda4 /data ext4 defaults 0 2\n",
         );
         let services = generate_mount_services(&entries);
