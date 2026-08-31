@@ -431,7 +431,9 @@ impl LiveServiceGraph {
                     stop_tx.send(()).ok();
                 }
             }
-            Service::Bundle(_) => {}
+            Service::Bundle(_) => {
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
+            }
             Service::Virtual(virtual_service) => {
                 // Stop the first running provider
                 for provider_name in &virtual_service.providers {
