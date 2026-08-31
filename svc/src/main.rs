@@ -414,8 +414,11 @@ async fn main() -> Result<()> {
                     let args: Vec<std::ffi::CString> = std::env::args()
                         .filter_map(|a| std::ffi::CString::new(a).ok())
                         .collect();
+                    let env: Vec<std::ffi::CString> = std::env::vars()
+                        .filter_map(|(k, v)| std::ffi::CString::new(format!("{k}={v}")).ok())
+                        .collect();
                     // execve only ever returns on failure
-                    let e = nix::unistd::execve(&exe, &args, &[] as &[std::ffi::CString])
+                    let e = nix::unistd::execve(&exe, &args, &env)
                         .unwrap_err();
                     error!("soft reboot (execve) failed: {e}");
                 }
