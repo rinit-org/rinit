@@ -146,6 +146,23 @@ impl LiveServiceGraph {
             }
         };
         let services = rinit_service::fstab::generate_mount_services(&rinit_service::fstab::parse_fstab(&content));
+        Self::merge_fstab_services(graph, services);
+    }
+
+    /// Merge freshly generated fstab mount services (and the `local-fs`
+    /// bundle) into `graph`, then wire up dependents on them for any
+    /// pre-existing node that names one in its own `dependencies`/`requires`
+    /// (e.g. `requires = [local-fs]`). That back-edge can never have been
+    /// recorded when such a node was originally enabled — fstab-derived
+    /// nodes are never persisted to disk (see `add_fstab_mounts` and
+    /// `rinit_service::fstab`), so this is the only point where it's ever
+    /// known — and it must be redone on every call since it isn't persisted
+    /// either. Split out from `add_fstab_mounts` so this merge logic is
+    /// exercisable without root or a real `/etc/fstab`.
+    fn merge_fstab_services(
+        graph: &mut DependencyGraph,
+        services: Vec<Service>,
+    ) {
         if services.is_empty() {
             return;
         }
@@ -171,8 +188,31 @@ impl LiveServiceGraph {
             return;
         }
         let names: Vec<String> = services.iter().map(|s| s.name().to_string()).collect();
-        if let Err(err) = graph.add_services(names, services) {
+        if let Err(err) = graph.add_services(names.clone(), services) {
             warn!("failed to add fstab-generated mount services to the graph: {err}");
+            return;
+        }
+
+        let mut to_link: Vec<(String, String)> = Vec::new();
+        for (dependent_name, node) in &graph.nodes {
+            if names.contains(dependent_name) {
+                // A fstab node depending on another one (e.g. a nested
+                // mount on its parent) is already wired by add_services
+                // above.
+                continue;
+            }
+            let mut deps = node.service.dependencies();
+            deps.extend(node.service.requires_one().iter().cloned());
+            for dep in deps {
+                if names.contains(&dep) {
+                    to_link.push((dependent_name.clone(), dep));
+                }
+            }
+        }
+        for (dependent_name, dep_name) in to_link {
+            if let Some(dep_node) = graph.nodes.get_mut(&dep_name) {
+                dep_node.add_dependent(dependent_name);
+            }
         }
     }
 
@@ -231,7 +271,17 @@ impl LiveServiceGraph {
                 TransitioningServiceState::Starting,
             ));
             self.start_dependencies(live_service).await?;
-            self.start_service_impl(live_service).await?;
+            if let Err(err) = self.start_service_impl(live_service).await {
+                // start_service_impl can fail before it ever reaches its own
+                // state update (e.g. wait_on_deps_starting rejecting an
+                // unmet dependency, or a virtual service's provider failing
+                // to start): without this, the service would be left
+                // reporting Starting forever instead of Down, and every
+                // future wait on it would have to pay its full timeout
+                // instead of observing the failure immediately.
+                live_service.update_state(ServiceState::Idle(IdleServiceState::Down));
+                return Err(err);
+            }
         }
         let state = live_service.wait_idle_state().await;
         ensure!(
@@ -427,16 +477,27 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Result<()> {
+        // A longrun that's between automatic restart attempts reports
+        // Idle(Down) momentarily even though its supervision task is still
+        // alive (stop_tx is still set) and about to spawn another attempt;
+        // it must still be told to stop. Every other case where state is
+        // already Idle(Down) really is "nothing to do".
+        let genuinely_down = live_service.state() == ServiceState::Idle(IdleServiceState::Down)
+            && live_service.stop_tx.borrow().is_none();
+        if genuinely_down {
+            return Ok(());
+        }
         // Idempotent: a Virtual service and its provider can each reach here
         // for the same provider independently (Virtual::dependencies() is
         // empty, so no dependent back-edge orders them relative to each
-        // other in stop_all_services). Bail out if already stopping/stopped
-        // so a non-idempotent stop script doesn't run twice.
-        if matches!(
-            live_service.state(),
-            ServiceState::Idle(IdleServiceState::Down)
-                | ServiceState::Transitioning(TransitioningServiceState::Stopping)
-        ) {
+        // other in stop_all_services), and stop_all_services also marks
+        // every service it's about to stop as Transitioning::Stopping up
+        // front, before stop_service_impl runs for any of them (see
+        // stop_all_services) — so `state()` alone can't tell "already
+        // handled" from "about to be handled for the first time". Use a
+        // dedicated guard instead: only the first caller to dispatch the
+        // stop for this service actually runs it.
+        if !live_service.dispatch_stop() {
             return Ok(());
         }
         live_service.update_state(ServiceState::Transitioning(
@@ -530,14 +591,19 @@ impl LiveServiceGraph {
         let (_res, futures) = unsafe {
             TokioScope::scope_and_collect(|s| {
                 for (service, live_service) in &self.live_services {
-                    // Skip services that are already down: running a
+                    // Skip services that are genuinely down: running a
                     // oneshot's stop script for a service that never
                     // started would be wrong. Services still starting are
-                    // stopped as well.
-                    if live_service.node.service.runlevel() != runlevel
-                        || live_service.state()
-                            == ServiceState::Idle(IdleServiceState::Down)
-                    {
+                    // stopped as well. A longrun between automatic restart
+                    // attempts reports Idle(Down) too, even though its
+                    // supervision task is still alive and about to spawn
+                    // another attempt (stop_tx is still set in that case);
+                    // skipping it here would let it keep restarting right
+                    // through shutdown.
+                    let genuinely_down = live_service.state()
+                        == ServiceState::Idle(IdleServiceState::Down)
+                        && live_service.stop_tx.borrow().is_none();
+                    if live_service.node.service.runlevel() != runlevel || genuinely_down {
                         continue;
                     }
                     s.spawn(async move {
@@ -589,7 +655,7 @@ impl LiveServiceGraph {
         &self,
         live_service: &LiveService,
     ) -> Vec<&LiveService> {
-        live_service
+        let mut dependents: Vec<&LiveService> = live_service
             .node
             .dependents
             .iter()
@@ -604,7 +670,43 @@ impl LiveServiceGraph {
                 }
                 dependent_service
             })
-            .collect()
+            .collect();
+
+        // A provider has no direct graph edge to the Virtual service(s) it
+        // backs (Virtual::dependencies() is always empty, so
+        // populate_dependents never links a provider to it): its own
+        // independent stop task (spawned by stop_all_services because the
+        // provider itself is Up) otherwise has no reason to wait for
+        // whatever depends on the virtual name before tearing the provider
+        // down. Pull in that Virtual service's *own* dependents here — not
+        // the Virtual service itself: waiting for the Virtual service to
+        // reach Down would deadlock, since reaching Down is exactly what
+        // its own stop_service_impl call (which stops this same provider)
+        // is doing. Waiting for the same real dependents the Virtual
+        // service's own task is already waiting for gives the same
+        // ordering without the cycle — whichever of the two tasks gets
+        // there first performs the actual stop (see dispatch_stop).
+        if live_service.state() != ServiceState::Idle(IdleServiceState::Down) {
+            for other in self.live_services.values() {
+                if let Service::Virtual(virtual_service) = &other.node.service {
+                    if virtual_service
+                        .providers
+                        .iter()
+                        .any(|p| p == live_service.node.name())
+                    {
+                        dependents.extend(
+                            other
+                                .node
+                                .dependents
+                                .iter()
+                                .filter_map(|d| self.live_services.get(d)),
+                        );
+                    }
+                }
+            }
+        }
+
+        dependents
     }
 
     async fn wait_on_dependents_stopping(
@@ -646,6 +748,11 @@ impl LiveServiceGraph {
         );
         let mut dep_graph =
             DependencyGraph::load(&graph_file).with_context(|_| LoadGraphSnafu)?;
+        // Regenerate fstab-derived mount services the same way `new()` does:
+        // they're never persisted to disk (generator semantics, not
+        // enable/disable state), so without this every reload would treat
+        // them as removed and tear them down.
+        Self::add_fstab_mounts(&mut dep_graph);
 
         // Assume that the depedency graph only contains services that are needed
         // and that is correct. This way we can skip checking dependencies and other
@@ -708,8 +815,22 @@ impl LiveServiceGraph {
                         self.live_services[&name] = new_live_service;
                         // Keep the current state
                     } else {
-                        // otherwise, mark it for update. It will be updated by
-                        // apply_pending_updates/update_service
+                        // The full definition swap is deferred (see
+                        // apply_pending_updates/update_service) so an
+                        // actively-running service isn't disrupted, but its
+                        // *dependents* must not wait for that: merge them
+                        // into the still-running node right away, or a
+                        // dependent newly added by this reload wouldn't be
+                        // waited on by stop_all_services/stop_service until
+                        // the swap eventually happens, letting this service
+                        // be stopped out from under it in the meantime.
+                        // Extending (never replacing) the set means a
+                        // dependent this reload actually removed just lingers
+                        // a bit longer — over-waiting, not under-waiting.
+                        self.live_services[&name]
+                            .node
+                            .dependents
+                            .extend(new_live_service.node.dependents.iter().cloned());
                         self.live_services[&name].new = Some(Box::new(new_live_service));
                     }
                 }
@@ -767,6 +888,164 @@ impl LiveServiceGraph {
         );
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use rinit_service::{
+        graph::Node,
+        types::{
+            Oneshot,
+            Script,
+            ScriptEnvironment,
+            ScriptPrefix,
+            Virtual,
+        },
+    };
+
+    use super::*;
+
+    fn oneshot_with_stop(
+        name: &str,
+        stop_cmd: String,
+    ) -> Service {
+        Service::Oneshot(Oneshot {
+            name: name.to_string(),
+            start: Script::new(ScriptPrefix::Bash, "exit 0".to_string()),
+            stop: Some(Script::new(ScriptPrefix::Bash, stop_cmd)),
+            options: rinit_service::types::ServiceOptions::new(),
+            environment: ScriptEnvironment::new(),
+        })
+    }
+
+    /// A Virtual service and its provider have no static graph edge to each
+    /// other (Virtual::dependencies() is empty), so stop_all_services can
+    /// reach the provider through two independent paths: the provider's own
+    /// spawned stop task, and the Virtual service's stop_service_impl
+    /// internally stopping its provider. Combined with stop_all_services
+    /// pre-marking every service it's about to stop as
+    /// Transitioning::Stopping up front (for ordering, before either path
+    /// actually runs), a state-based "already stopping" guard sees that
+    /// pre-mark and treats the service as already handled — so the stop
+    /// script would never run at all. A dispatch-flag guard must instead
+    /// let exactly one of the two paths run it.
+    #[tokio::test]
+    async fn stop_all_services_runs_a_shared_providers_stop_script_exactly_once() {
+        // stop_all_services spawns via TokioScope, which requires a
+        // LocalSet in scope (same as production: it always runs inside
+        // main.rs's `local.run_until(...)`).
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let marker = std::env::temp_dir().join(format!(
+                    "rinit-test-stop-once-{:?}",
+                    std::thread::current().id()
+                ));
+                let _ = std::fs::remove_file(&marker);
+
+                let mut graph = LiveServiceGraph::new(Dirs::default()).unwrap();
+                graph.live_services.clear();
+
+                let provider = LiveService::new(Node::new(oneshot_with_stop(
+                    "cronie",
+                    format!("echo stopped >> {}", shell_words::quote(&marker.to_string_lossy())),
+                )));
+                provider.update_state(ServiceState::Idle(IdleServiceState::Up));
+                graph.live_services.insert("cronie".to_string(), provider);
+
+                let virtual_service = LiveService::new(Node::new(Service::Virtual(Virtual {
+                    name: "cron".to_string(),
+                    providers: vec!["cronie".to_string()],
+                })));
+                virtual_service.update_state(ServiceState::Idle(IdleServiceState::Up));
+                graph.live_services.insert("cron".to_string(), virtual_service);
+
+                graph.stop_all_services(RunLevel::Default).await;
+
+                assert_eq!(
+                    graph.live_services["cronie"].state(),
+                    ServiceState::Idle(IdleServiceState::Down)
+                );
+                assert_eq!(
+                    graph.live_services["cron"].state(),
+                    ServiceState::Idle(IdleServiceState::Down)
+                );
+
+                let content = std::fs::read_to_string(&marker).unwrap_or_default();
+                let _ = std::fs::remove_file(&marker);
+                assert_eq!(
+                    content.lines().count(),
+                    1,
+                    "the provider's stop script must run exactly once: zero would mean \
+                     the idempotency guard swallowed the only real attempt, two would \
+                     mean the virtual/provider race double-ran it"
+                );
+            })
+            .await;
+    }
+
+    /// If start_service_impl fails after start_service has already marked
+    /// the service Transitioning::Starting (e.g. an unmet hard dependency,
+    /// caught by wait_on_deps_starting), the service must not be left
+    /// reporting Starting forever: it should read back as Down immediately.
+    #[tokio::test]
+    async fn start_service_resets_to_down_when_a_dependency_is_missing() {
+        let graph = LiveServiceGraph::new(Dirs::default()).unwrap();
+
+        let mut options = rinit_service::types::ServiceOptions::new();
+        options.dependencies = vec!["missing".to_string()];
+        let service = LiveService::new(Node::new(Service::Oneshot(Oneshot {
+            name: "needs-missing".to_string(),
+            start: Script::new(ScriptPrefix::Bash, "exit 0".to_string()),
+            stop: None,
+            options,
+            environment: ScriptEnvironment::new(),
+        })));
+
+        let res = graph.start_service(&service).await;
+        assert!(res.is_err());
+        assert_eq!(service.state(), ServiceState::Idle(IdleServiceState::Down));
+    }
+
+    /// A service that names the never-persisted "local-fs" bundle in its own
+    /// `requires` can only have that resolved once the live graph actually
+    /// contains a "local-fs" node (generated fresh by merge_fstab_services);
+    /// on disk there was never a node to record the back-edge against. This
+    /// exercises both halves: that add_services (now that dependency_graph.rs
+    /// treats "local-fs" as a well-known external dependency) accepts the
+    /// edge in the first place, and that merge_fstab_services wires up the
+    /// resulting dependents once a real "local-fs" node shows up.
+    #[test]
+    fn merge_fstab_services_wires_dependents_for_a_preexisting_requires() {
+        let mut graph = DependencyGraph::new();
+        let mut options = rinit_service::types::ServiceOptions::new();
+        options.requires = vec![rinit_service::fstab::LOCAL_FS_BUNDLE.to_string()];
+        graph
+            .add_services(
+                vec!["myservice".to_string()],
+                vec![Service::Oneshot(Oneshot {
+                    name: "myservice".to_string(),
+                    start: Script::new(ScriptPrefix::Bash, "exit 0".to_string()),
+                    stop: None,
+                    options,
+                    environment: ScriptEnvironment::new(),
+                })],
+            )
+            .unwrap();
+
+        let entries = rinit_service::fstab::parse_fstab("/dev/sda1 /data ext4 defaults 0 2\n");
+        let services = rinit_service::fstab::generate_mount_services(&entries);
+        LiveServiceGraph::merge_fstab_services(&mut graph, services);
+
+        let local_fs = graph
+            .nodes
+            .get(rinit_service::fstab::LOCAL_FS_BUNDLE)
+            .expect("merge_fstab_services must have added the local-fs node");
+        assert!(
+            local_fs.dependents.contains("myservice"),
+            "myservice's requires=[local-fs] must be reflected as a dependent on the \
+             freshly generated local-fs node"
+        );
     }
 }
 

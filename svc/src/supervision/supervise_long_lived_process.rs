@@ -20,6 +20,7 @@ use tokio::{
     time::timeout,
 };
 use tracing::{
+    error,
     info,
     warn,
 };
@@ -63,7 +64,7 @@ async fn wait_for_ready(sock: &UnixDatagram) -> Result<()> {
 /// field being merely present with no override intent) falls back to the
 /// script's generic millisecond `timeout`, which defaults to 3s and is
 /// usually too short for a real daemon doing sd_notify readiness signalling.
-fn notify_timeout(
+pub(crate) fn notify_timeout(
     script: &rinit_service::types::Script,
     script_timeout: Duration,
 ) -> Duration {
@@ -207,11 +208,34 @@ async fn try_start_process(
 }
 
 /// Return the directory used for notify sockets.
+///
+/// This is deliberately a *sibling* of the control socket's directory, not a
+/// child of it: that directory is locked down to mode 0700 (owner-only) as a
+/// defense-in-depth measure for the control socket, but a longrun started
+/// with `user =`/`group =` runs as a different uid and still needs to reach
+/// its own notify socket to signal readiness. Nesting it inside the 0700
+/// directory would block that traversal entirely.
 fn notify_socket_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(rinit_ipc::get_host_address())
         .parent()
-        .map(|p| p.join("notify"))
+        .and_then(|socket_dir| socket_dir.parent())
+        .map(|parent| parent.join("rinit-notify"))
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp/rinit-notify"))
+}
+
+/// Create `dir` (if needed) and make it world-traversable: the notify
+/// sockets it holds must be reachable by services running as a different
+/// uid than rsvc itself. Best-effort: a failure here just means readiness
+/// signalling won't work for such services, not a fatal error.
+fn ensure_notify_dir(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        warn!("failed to create notify socket directory {}: {err}", dir.display());
+        return;
+    }
+    if let Err(err) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)) {
+        warn!("failed to set permissions on notify socket directory {}: {err}", dir.display());
+    }
 }
 
 pub async fn supervise_long_lived_process(
@@ -232,7 +256,7 @@ pub async fn supervise_long_lived_process(
     let (notify_socket, notify_socket_path): (Option<UnixDatagram>, Option<String>) =
         if longrun.run.notify.is_some() {
             let notify_dir = notify_socket_dir();
-            let _ = std::fs::create_dir_all(&notify_dir);
+            ensure_notify_dir(&notify_dir);
             let path = notify_dir
                 .join(format!("{}.notify.sock", longrun.name))
                 .to_string_lossy()
@@ -248,62 +272,86 @@ pub async fn supervise_long_lived_process(
 
     let mut conn = AsyncConnection::new_host_address().await?;
 
-    loop {
-        let running = match try_start_process(
-            &longrun,
-            &mut stop_rx,
-            notify_socket.as_ref(),
-            notify_socket_path.as_deref(),
-            &listen_fds,
-            &listen_names,
-        )
-        .await?
-        {
-            Some(r) => r,
-            None => break,
-        };
+    // The whole retry/run loop lives in this block so that, no matter which
+    // path it exits through — every attempt failing before the process ever
+    // came up, an internal error, or a clean stop — the unconditional
+    // ServiceIsUp(false) report below always runs afterwards. Without this,
+    // a service whose very first start attempt exhausted max_deaths (or hit
+    // a stop request before reporting READY) would never have its state set
+    // to Down at all: it was never marked Up either, so it would sit
+    // reporting Starting/Stopping forever, and its stop_tx (already
+    // consumed by try_start_process on the stop-during-start path) would be
+    // gone, making it unstoppable via a later request too.
+    let result: Result<()> = async {
+        loop {
+            let running = match try_start_process(
+                &longrun,
+                &mut stop_rx,
+                notify_socket.as_ref(),
+                notify_socket_path.as_deref(),
+                &listen_fds,
+                &listen_names,
+            )
+            .await?
+            {
+                Some(r) => r,
+                None => break,
+            };
 
-        conn.send_request(Request::ServiceIsUp(longrun.name.clone(), true))
-            .await
-            .context("error communicating with svc")?
-            .context("ServiceIsUp request failed")?;
+            conn.send_request(Request::ServiceIsUp(longrun.name.clone(), true))
+                .await
+                .context("error communicating with svc")?
+                .context("ServiceIsUp request failed")?;
 
-        let RunningScript { mut child, logger, logger_stop } = running;
+            let RunningScript { mut child, logger, logger_stop } = running;
 
-        let should_stop = select! {
-            exit_status = child.wait() => {
-                let status = exit_status.context("unable to wait on child process")?;
-                warn!("process exited with {status}");
-                false
+            let should_stop = select! {
+                exit_status = child.wait() => {
+                    let status = exit_status.context("unable to wait on child process")?;
+                    warn!("process exited with {status}");
+                    false
+                }
+                _ = &mut stop_rx => {
+                    kill_process(child, longrun.run.down_signal, longrun.run.timeout_kill).await?;
+                    true
+                }
+                signal = signal_wait() => {
+                    info!("received signal {}", signal.as_str());
+                    kill_process(child, longrun.run.down_signal, longrun.run.timeout_kill).await?;
+                    true
+                }
+            };
+
+            logger_stop.send(()).ok();
+            logger.await??;
+
+            conn.send_request(Request::ServiceIsUp(longrun.name.clone(), false))
+                .await
+                .context("error communicating with svc")?
+                .context("ServiceIsUp request failed")?;
+
+            if should_stop {
+                break;
             }
-            _ = &mut stop_rx => {
-                kill_process(child, longrun.run.down_signal, longrun.run.timeout_kill).await?;
-                true
+
+            if let Some(finish) = &longrun.finish {
+                if let Err(err) = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await {
+                    warn!("finish script for {} failed: {err}", longrun.name);
+                }
             }
-            signal = signal_wait() => {
-                info!("received signal {}", signal.as_str());
-                kill_process(child, longrun.run.down_signal, longrun.run.timeout_kill).await?;
-                true
-            }
-        };
-
-        logger_stop.send(()).ok();
-        logger.await??;
-
-        conn.send_request(Request::ServiceIsUp(longrun.name.clone(), false))
-            .await
-            .context("error communicating with svc")?
-            .context("ServiceIsUp request failed")?;
-
-        if should_stop {
-            break;
         }
+        Ok(())
+    }
+    .await;
 
-        if let Some(finish) = &longrun.finish {
-            if let Err(err) = run_short_lived_script(&longrun.name, finish, &longrun.environment, signal_wait_fun()).await {
-                warn!("finish script for {} failed: {err}", longrun.name);
-            }
-        }
+    // Best-effort safety net: report Down regardless of how the loop ended.
+    // A duplicate report for a path that already sent one is harmless (the
+    // request handler just sets Down again).
+    if let Err(err) = conn
+        .send_request(Request::ServiceIsUp(longrun.name.clone(), false))
+        .await
+    {
+        error!("failed to report {} as down: {err}", longrun.name);
     }
 
     // Cleanup notify socket
@@ -314,7 +362,7 @@ pub async fn supervise_long_lived_process(
     // its cgroup rather than leave an empty leftover directory behind.
     cleanup_service_cgroup(&longrun.name);
 
-    Ok(())
+    result
 }
 
 #[cfg(test)]

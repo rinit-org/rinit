@@ -39,7 +39,7 @@ $ cargo build --workspace --release
 
 ### Install
 
-_rinit_ is composed by 3 binaries: `rctl`, `rsvc` and `rsupervision`.
+_rinit_ is composed by 2 binaries: `rctl` and `rsvc`.
 
 It can be easily installed via *rinstall*. Follow usage instructions in rinstall documentation
 [here](https://github.com/danyspin97/rinstall#usage).
@@ -120,9 +120,6 @@ _rinit_ works in three different modes:
 
 The command line interface is the same for each mode. The only difference is whom the service
 affects and the directory used for the configuration.
-
-All three of them requires to have `rsupervision` into your `PATH`. Please note that the Rust
-function that is used to spawn `rsupervision` **doesn't support tilde expanding `~/` in `PATH`**.
 
 ### User mode
 

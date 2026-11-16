@@ -397,19 +397,38 @@ async fn main() -> Result<()> {
             drop(request_handler_future);
 
             match shutdown_kind {
-                Some(ShutdownKind::Reboot) => {
+                // reboot(2)/RB_POWER_OFF affect the whole physical machine,
+                // not just this rinit instance: only actually invoke them as
+                // real PID 1. A root-but-not-PID-1 rsvc (e.g. under another
+                // init, or a stray test instance) must not reboot the host
+                // just because someone pointed rctl at its socket.
+                Some(ShutdownKind::Reboot) if getpid() == Pid::from_raw(1) => {
                     info!("Rebooting system.");
                     // reboot(2) only ever returns on failure
                     let e = reboot(RebootMode::RB_AUTOBOOT).unwrap_err();
                     error!("reboot failed: {e}");
                 }
-                Some(ShutdownKind::Poweroff) => {
+                Some(ShutdownKind::Reboot) => {
+                    error!("refusing to reboot: this rinit instance is not PID 1");
+                }
+                Some(ShutdownKind::Poweroff) if getpid() == Pid::from_raw(1) => {
                     info!("Powering off system.");
                     let e = reboot(RebootMode::RB_POWER_OFF).unwrap_err();
                     error!("poweroff failed: {e}");
                 }
+                Some(ShutdownKind::Poweroff) => {
+                    error!("refusing to power off: this rinit instance is not PID 1");
+                }
                 Some(ShutdownKind::SoftReboot) => {
                     info!("Performing soft reboot.");
+                    // execve replaces this process image and, on success,
+                    // never returns here: the socket cleanup below would
+                    // never run, and the re-exec'd instance would then fail
+                    // to bind a socket that's still sitting on disk. Remove
+                    // it here, before the point of no return.
+                    if let Err(err) = std::fs::remove_file(rinit_ipc::get_host_address()) {
+                        error!("failed to remove socket file before soft reboot: {err}");
+                    }
                     let exe = std::ffi::CString::new("/proc/self/exe").unwrap();
                     let args: Vec<std::ffi::CString> = std::env::args()
                         .filter_map(|a| std::ffi::CString::new(a).ok())
@@ -430,7 +449,11 @@ async fn main() -> Result<()> {
         .await;
 
     if let Err(err) = fs::remove_file(rinit_ipc::get_host_address()).await {
-        error!("failed to remove socket file: {err}");
+        // Already removed (SoftReboot's execve failed after cleaning it up,
+        // or a race with another cleanup) — not worth logging as an error.
+        if err.kind() != std::io::ErrorKind::NotFound {
+            error!("failed to remove socket file: {err}");
+        }
     }
 
     Ok(())

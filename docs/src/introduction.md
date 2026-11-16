@@ -20,13 +20,13 @@ suite, and [daemontools](http://cr.yp.to/daemontools.html).
 
 ## Components
 
-rinit is split into three binaries:
+rinit is split into two binaries:
 
 - **`rsvc`** — the service supervisor. It runs as PID 1 or as a regular system/user daemon,
-  starts and monitors services, and reaps their exit statuses.
+  starts and monitors services (including supervising long-running processes directly, in
+  its own tasks), and reaps their exit statuses.
 - **`rctl`** — the command-line client used to enable, disable, start, stop and inspect
   services. It talks to `rsvc` over a local socket.
-- **`rsupervision`** — helper binary used internally to supervise long-running processes.
 
 This book documents how to write service files and how to use `rctl`. For build and
 installation instructions, see the [Installation](installation.md) chapter.

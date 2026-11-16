@@ -71,7 +71,6 @@ use rinit_service::types::{
     ScriptPrefix,
 };
 use tokio::process::Command;
-use tracing::warn;
 
 use crate::supervision::{
     cgroup,
@@ -214,14 +213,17 @@ pub async fn exec_script(
             if let Some((user, gid)) = &initgroups_for {
                 nix::unistd::initgroups(user, *gid)?;
             }
+            // Logging is deliberately not attempted for these two
+            // best-effort steps (and their failures aren't fatal): rsvc's
+            // file writer runs in `WriteMode::Async`, i.e. a dedicated OS
+            // thread that fork(2) doesn't clone. If that thread happened to
+            // hold the writer's internal lock at the moment of fork, this
+            // (single-threaded, post-fork) child would deadlock trying to
+            // acquire it here, hanging forever before ever reaching exec.
             let mask = SigSet::empty();
-            if let Err(err) = mask.thread_swap_mask(SigmaskHow::SIG_SETMASK) {
-                warn!("failed to unblock signals: {:#?}", err);
-            }
+            let _ = mask.thread_swap_mask(SigmaskHow::SIG_SETMASK);
             // create a new process group
-            if let Err(err) = nix::unistd::setpgid(Pid::from_raw(0), Pid::from_raw(0)) {
-                warn!("failed to create new process group: {:#?}", err);
-            }
+            let _ = nix::unistd::setpgid(Pid::from_raw(0), Pid::from_raw(0));
             if let Some(mask) = script_umask {
                 set_umask(Mode::from_bits_truncate(mask));
             }

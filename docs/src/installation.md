@@ -22,7 +22,7 @@ spurious compile errors in `svc` unrelated to any real change.
 
 ## Install
 
-rinit is composed of three binaries: `rctl`, `rsvc` and `rsupervision`. It can be installed
+rinit is composed of two binaries: `rctl` and `rsvc`. It can be installed
 with [rinstall](https://github.com/danyspin97/rinstall) — see the usage instructions in the
 rinstall documentation.
 

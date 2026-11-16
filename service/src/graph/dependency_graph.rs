@@ -106,7 +106,7 @@ impl DependencyGraph {
         for (name, node) in &self.nodes {
             for dep in node.service.dependencies() {
                 ensure!(
-                    self.nodes.contains_key(&dep),
+                    self.nodes.contains_key(&dep) || Self::is_generated_dependency(&dep),
                     CorruptGraphSnafu {
                         service: name.clone(),
                         dependency: dep
@@ -115,6 +115,17 @@ impl DependencyGraph {
             }
         }
         Ok(())
+    }
+
+    /// Whether `name` names a dependency that a generator provides directly
+    /// into the *live* graph rather than a node persisted here: fstab-derived
+    /// mount services and the `local-fs` bundle (see `crate::fstab`) are
+    /// (re)computed fresh on every startup/reload and deliberately never
+    /// written to disk (so they always reflect the current `/etc/fstab`), so
+    /// a `requires`/`dependencies` entry naming one is legitimately
+    /// unresolvable here — it's resolved later, against the live graph.
+    fn is_generated_dependency(name: &str) -> bool {
+        name == crate::fstab::LOCAL_FS_BUNDLE
     }
 
     /// Persist the graph to `path` atomically (write to a temporary file in
@@ -304,44 +315,51 @@ impl DependencyGraph {
                     .iter()
                     .try_for_each(|dep| -> Result<()> {
                         ensure!(
-                            self.has_service(dep),
+                            self.has_service(dep) || Self::is_generated_dependency(dep),
                             DependenciesUnfulfilledSnafu {
                                 service: node.name().to_owned(),
                                 dependency: dep.to_owned()
                             }
                         );
-                        ensure!(
-                            self.nodes.get(dep).unwrap().service.runlevel() == runlevel,
-                            DependenciesMustHaveSameRunLevelSnafu {
-                                service: node.name(),
-                                dependency: dep
-                            }
-                        );
+                        // No node exists for a generated dependency (see
+                        // is_generated_dependency), so there's nothing here
+                        // to compare runlevels against; it's resolved
+                        // entirely against the live graph instead.
+                        if let Some(dep_node) = self.nodes.get(dep) {
+                            ensure!(
+                                dep_node.service.runlevel() == runlevel,
+                                DependenciesMustHaveSameRunLevelSnafu {
+                                    service: node.name(),
+                                    dependency: dep
+                                }
+                            );
+                        }
                         Ok(())
                     })?;
 
                 let requires_one = node.service.requires_one();
                 if !requires_one.is_empty() {
                     ensure!(
-                        requires_one.iter().any(|dep| self.has_service(dep)),
+                        requires_one
+                            .iter()
+                            .any(|dep| self.has_service(dep) || Self::is_generated_dependency(dep)),
                         RequiresOneUnfulfilledSnafu {
                             service: node.name().to_owned(),
                             group: requires_one.to_vec(),
                         }
                     );
-                    requires_one
-                        .iter()
-                        .filter(|dep| self.has_service(dep))
-                        .try_for_each(|dep| -> Result<()> {
+                    requires_one.iter().try_for_each(|dep| -> Result<()> {
+                        if let Some(dep_node) = self.nodes.get(dep) {
                             ensure!(
-                                self.nodes.get(dep).unwrap().service.runlevel() == runlevel,
+                                dep_node.service.runlevel() == runlevel,
                                 DependenciesMustHaveSameRunLevelSnafu {
                                     service: node.name(),
                                     dependency: dep
                                 }
                             );
-                            Ok(())
-                        })?;
+                        }
+                        Ok(())
+                    })?;
                 }
                 Ok(())
             })?;
@@ -920,5 +938,48 @@ mod test {
             .unwrap();
         assert_eq!(graph.nodes.len(), 2);
         assert!(graph.nodes.get("baz").unwrap().dependents.contains("foo"));
+    }
+
+    #[test]
+    fn requires_local_fs_is_satisfied_without_a_corresponding_node() {
+        // "local-fs" is generated straight into the live graph at startup
+        // (svc/src/live_service_graph.rs) and deliberately never persisted
+        // to disk, so a plain on-disk DependencyGraph can never contain a
+        // node for it — depending on it must still be accepted here.
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![create_new_service("foo", {
+                    let mut options = ServiceOptions::new();
+                    options.requires = vec![crate::fstab::LOCAL_FS_BUNDLE.to_string()];
+                    options
+                })],
+            )
+            .unwrap();
+        assert_eq!(graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn reloading_a_graph_that_depends_on_local_fs_is_not_treated_as_corrupt() {
+        // The "local-fs" edge above gets persisted as part of "foo"'s own
+        // definition even though no "local-fs" node exists; validate() (run
+        // on every load) must not reject that as a corrupt/missing
+        // dependency, or the file would become permanently unloadable.
+        let mut graph = DependencyGraph::new();
+        graph
+            .add_services(
+                vec!["foo".to_string()],
+                vec![create_new_service("foo", {
+                    let mut options = ServiceOptions::new();
+                    options.requires = vec![crate::fstab::LOCAL_FS_BUNDLE.to_string()];
+                    options
+                })],
+            )
+            .unwrap();
+
+        let json = serde_json::to_vec(&graph).unwrap();
+        let reloaded: DependencyGraph = serde_json::from_slice(&json).unwrap();
+        assert!(reloaded.validate().is_ok());
     }
 }

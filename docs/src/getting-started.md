@@ -13,8 +13,7 @@ rinit works in three different modes:
 - **project mode** — supervising a specific set of services for a single project
 
 The command-line interface is the same in every mode; only the directories used for
-configuration, and who the services affect, change. All three modes require `rsupervision` to
-be on `PATH` — note that the process spawning code does not expand `~/` in `PATH`.
+configuration, and who the services affect, change.
 
 ## Enable a service
 

@@ -26,3 +26,4 @@ pub use supervised_child::{
 };
 mod supervise_long_lived_process;
 pub use supervise_long_lived_process::supervise_long_lived_process;
+pub(crate) use supervise_long_lived_process::notify_timeout;
